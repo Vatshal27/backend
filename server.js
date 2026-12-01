@@ -110,6 +110,8 @@ app.use('/security', createSecurityRouter({
         const llmEnabled = configuredLlmEnabled && request.profile !== 'dependencies' && request.profile !== 'infrastructure';
         let analyzedFindings = findings;
         let llmUsed = false;
+        let llmStatus = 'skipped';
+        let llmBatches = { total: 0, successful: 0, failed: 0 };
         let llmReason = !configuredLlmEnabled ? 'LLM analysis was disabled.'
             : !llmEnabled ? 'LLM source review was skipped for this non-source profile.'
                 : 'LLM analysis was not executed.';
@@ -117,11 +119,16 @@ app.use('/security', createSecurityRouter({
             checkpoint({ ...checkpointBase, llmEnabled: true, llmReason: 'Local LLM analysis is running.' });
             emit({ stage: 'llm-analysis', status: 'running', description: 'Running optional local LLM analysis.' });
             try {
-                analyzedFindings = await analyzeFindings(findings, request.files.map(file => ({ path: file.path, code: file.content })));
-                llmUsed = true;
-                llmReason = 'Local LLM analysis completed.';
+                const llmResult = await analyzeFindings(findings, request.files.map(file => ({ path: file.path, code: file.content })));
+                analyzedFindings = llmResult.findings;
+                llmUsed = llmResult.llm.used;
+                llmStatus = llmResult.llm.status;
+                llmBatches = llmResult.llm.batches;
+                llmReason = llmResult.llm.reason;
+                if (llmStatus !== 'completed') emit({ stage: 'llm-analysis', status: llmStatus === 'partial' ? 'warning' : 'failed', description: llmReason });
             } catch (error) {
                 if (signal.aborted) throw signal.reason;
+                llmStatus = 'failed';
                 llmReason = 'Local LLM analysis failed; static/profile findings are preserved.';
                 checkpoint({ ...checkpointBase, llmEnabled: true, llmUsed: false, llmReason });
                 emit({ stage: 'llm-analysis', status: 'failed', description: llmReason });
@@ -143,7 +150,7 @@ app.use('/security', createSecurityRouter({
             kind: 'scan', profile: request.profile, filesScanned: request.files.length,
             findings: analyzedFindings, staticFindings,
             llmFindings: llmUsed ? analyzedFindings.filter(finding => finding.source === 'ai') : [],
-            coverage, llmUsed, llmEnabled, llmReason,
+            coverage, llmUsed, llmEnabled, llmStatus, llmBatches, llmReason,
             provenance: { mode: 'workspace-source-analysis', synthetic: false, project: true },
         };
         checkpoint(completedResult);
@@ -576,7 +583,7 @@ app.post(
         res
     ) => {
         try {
-            const sandboxId =
+            const sandboxId =   
                 req.body?.sandboxId;
 
             if (

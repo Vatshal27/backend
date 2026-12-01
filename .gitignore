@@ -7,7 +7,7 @@ yarn-debug.log*
 yarn-error.log*
 reports/
 coverage/
-
+.hermes
 # LaTeX build products for Research_paper/main.tex. Keep the source and figures tracked.
 /Research_paper/*.aux
 /Research_paper/*.acn

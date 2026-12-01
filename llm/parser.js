@@ -439,7 +439,16 @@ function parseFindings(
         );
 }
 
+function parseFindingsResult(raw) {
+    const parsed = repairAndParseJSON(raw);
+    if (!parsed || typeof parsed !== 'object') return { valid: false, findings: [], reason: 'response is not valid JSON' };
+    const hasFindingsArray = Array.isArray(parsed) || Array.isArray(parsed.findings);
+    if (!hasFindingsArray) return { valid: false, findings: [], reason: 'JSON response has no findings array' };
+    return { valid: true, findings: parseFindings(raw), reason: null };
+}
+
 module.exports = {
     normaliseFinding,
     parseFindings,
+    parseFindingsResult,
 };

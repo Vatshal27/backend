@@ -13,13 +13,13 @@ const MODEL =
 const OLLAMA_OPTIONS = {
     temperature: 0.1,
     num_predict: 700,
-    num_ctx: 4096,
+    num_ctx: Number(process.env.OLLAMA_NUM_CTX || 8192),
     top_p: 0.9,
     top_k: 40,
     repeat_penalty: 1.1,
 };
 
-async function askOllama(prompt) {
+async function askOllama(prompt, system) {
     const timerLabel =
         `Ollama Response ${Date.now()}-${Math.random()
             .toString(36)
@@ -37,6 +37,7 @@ async function askOllama(prompt) {
             {
                 model: MODEL,
                 prompt,
+                ...(system ? { system } : {}),
                 stream: false,
                 format: 'json',
                 keep_alive: '10m',

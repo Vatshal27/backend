@@ -13,7 +13,7 @@ const {
 );
 
 const {
-    parseFindings,
+    parseFindingsResult,
 } = require(
     './parser'
 );
@@ -34,6 +34,8 @@ const {
 
 const FILE_BATCH_SIZE =
     3;
+
+const MAX_FINDING_BATCH_CHARS = 6000;
 
 const CONCURRENCY =
     1;
@@ -157,12 +159,19 @@ function createAnalysisBatches(
                         )
                 );
 
-            return {
-                files:
-                    batchFiles,
-                findings:
-                    batchFindings,
-            };
+            let findingBudget = MAX_FINDING_BATCH_CHARS;
+            const boundedFindings = [];
+            for (const finding of batchFindings) {
+                const bounded = { ...finding };
+                for (const key of ['explanation', 'fix', 'fixExplanation', 'vulnerableCode', 'fixedCode', 'message']) {
+                    if (typeof bounded[key] !== 'string') continue;
+                    const remaining = Math.max(0, findingBudget);
+                    bounded[key] = bounded[key].slice(0, Math.min(remaining, 1200));
+                    findingBudget -= bounded[key].length;
+                }
+                boundedFindings.push(bounded);
+            }
+            return { files: batchFiles, findings: boundedFindings };
         }
     );
 }
@@ -217,19 +226,10 @@ async function analyzeBatch(
         });
 
     try {
-        const raw =
-            await askOllama(
-                prompt
-            );
-
-        const parsed =
-            parseFindings(
-                raw
-            );
-
-        return filterSupportedAiFindings(
-            parsed
-        );
+        const raw = await askOllama(prompt.prompt, prompt.system);
+        const parsed = parseFindingsResult(raw);
+        if (!parsed.valid) throw new Error(parsed.reason);
+        return { ok: true, findings: filterSupportedAiFindings(parsed.findings), error: null };
     } catch (
         err
     ) {
@@ -241,7 +241,7 @@ async function analyzeBatch(
             }. AI findings for this batch will be omitted.`
         );
 
-        return [];
+        return { ok: false, findings: [], error: err.message };
     }
 }
 
@@ -332,6 +332,8 @@ async function analyzeFindings(
     );
 
     const aiFindings = [];
+    let successfulBatches = 0;
+    const batchFailures = [];
 
     for (
         let i = 0;
@@ -363,13 +365,13 @@ async function analyzeFindings(
                 )
             );
 
-        for (
-            const batchResults of
-                results
-        ) {
-            aiFindings.push(
-                ...batchResults
-            );
+        for (const batchResult of results) {
+            if (!batchResult.ok) {
+                batchFailures.push(batchResult.error || 'unknown batch failure');
+                continue;
+            }
+            successfulBatches += 1;
+            aiFindings.push(...batchResult.findings);
         }
     }
 
@@ -409,7 +411,17 @@ async function analyzeFindings(
         `[LLM] Returning ${combined.length} combined static + AI findings`
     );
 
-    return combined;
+    return {
+        findings: combined,
+        llm: {
+            status: batchFailures.length === 0 ? 'completed' : successfulBatches > 0 ? 'partial' : 'failed',
+            enabled: true,
+            used: successfulBatches > 0,
+            batches: { total: batches.length, successful: successfulBatches, failed: batchFailures.length },
+            reason: batchFailures.length === 0 ? 'Local LLM analysis completed.' : `${batchFailures.length} of ${batches.length} LLM batch(es) failed; static and successful AI findings are preserved.`,
+            errors: batchFailures.slice(0, 5),
+        },
+    };
 }
 
 module.exports = {
