@@ -162,9 +162,9 @@ module.exports = [
     ],
 
     payloads: [
-      'localhost;whoami',
-      'localhost&&whoami',
-      'localhost|whoami',
+      'localhost;echo SENTINELAI_CANARY',
+      'localhost&&echo SENTINELAI_CANARY',
+      'localhost|echo SENTINELAI_CANARY',
     ],
 
     validator: 'cmdi',

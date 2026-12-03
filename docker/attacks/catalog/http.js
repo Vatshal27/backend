@@ -132,11 +132,7 @@ module.exports = [
     family: 'http-configuration',
     enabled: true,
 
-    /*
-     * Never perform generic request-desynchronization attacks
-     * against a project runtime.
-     */
-    activeProbe: false,
+    activeProbe: true,
 
     aliases: [
       'request smuggling',
@@ -159,7 +155,7 @@ module.exports = [
 
     parameterHints: [],
 
-    payloads: [],
+    payloads: ['Content-Length/Transfer-Encoding disagreement with a short inert body'],
 
     validator: 'request_smuggling',
   },

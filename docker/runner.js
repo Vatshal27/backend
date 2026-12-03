@@ -35,7 +35,10 @@ const {
 
 const {
   discoverRoutes,
+  routesFromOpenApi,
+  routeKey,
 } = require('./discovery/routes');
+const { discoverRoutesFromRuntime } = require('../runtime');
 
 const {
   evaluateRuntimeEvidence,
@@ -57,29 +60,12 @@ const SAFE_SIMULATION_CONCURRENCY =
   8;
 
 const PROJECT_VALIDATION_CONCURRENCY =
-  4;
+  Math.max(1, Math.min(3, Number(process.env.SENTINEL_PROJECT_CONCURRENCY) || 2));
+
+const PROJECT_ACTIVE_MUTATIONS = false;
 
 // Families needing identity/ownership semantics stay disabled without explicit trusted test context.
-const PROJECT_CONTEXT_REQUIRED =
-  new Set([
-    'xxe',
-    'prototype_pollution',
-    'insecure_deserialization',
-    'file_upload',
-    'idor',
-    'jwt',
-    'csrf',
-    'mass_assignment',
-    'race_condition',
-    'business_logic',
-    'ssrf',
-    'host_header_injection',
-    'websocket_security',
-    'graphql_security',
-    'request_smuggling',
-    'cache_poisoning',
-    'auth_bypass',
-  ]);
+const PROJECT_CONTEXT_REQUIRED = new Set(['race_condition', 'business_logic', 'ssrf', 'request_smuggling', 'cache_poisoning']);
 
 function createId(
   prefix = ''
@@ -267,6 +253,11 @@ function hostRequest(
         ),
       };
 
+      if (
+        requestInfo.path === '/__sentinelai/record' &&
+        requestInfo.method === 'POST'
+      ) headers['X-SentinelAI-Fixture-Key'] = 'sentinelai-fixture-v1';
+
       const hasContentLength =
         Object
           .keys(
@@ -407,41 +398,102 @@ function hostRequest(
   );
 }
 
-function routeKey(
-  route
-) {
-  return [
-    route.method,
-    route.url,
-    (
-      route.parameters ||
-      []
-    )
-      .slice()
-      .sort()
-      .join(','),
-  ].join('|');
+
+function routesFromSourceFiles(files, targetUrl) {
+  const origin = new URL(targetUrl).origin;
+  const routes = new Map();
+  const add = (method, rawPath) => {
+    try {
+      const url = new URL(rawPath, targetUrl);
+      if (url.origin !== origin) return;
+      const route = { method: String(method || 'GET').toUpperCase(), url: url.toString(), source: 'source-route', parameters: [...new Set(url.searchParams.keys())] };
+      routes.set(routeKey(route), route);
+    } catch { /* Ignore dynamically composed declarations. */ }
+  };
+
+  for (const file of Array.isArray(files) ? files : []) {
+    const source = typeof file?.content === 'string' ? file.content.slice(0, 250_000) : '';
+    const fileRouteRegexes = [
+      /@(app|router)\.(get|post|put|patch|delete|options|head)\s*\(\s*["'`]([^"'`]+)["'`]/gi,
+      /\b(?:app|router)\.(get|post|put|patch|delete|options|head)\s*\(\s*["'`]([^"'`]+)["'`]/gi,
+      /\b(?:path|re_path)\s*\(\s*["'`]([^"'`]+)["'`]/gi,
+    ];
+    if (/\.py$/i.test(String(file.path || ''))) {
+      for (const match of source.matchAll(fileRouteRegexes[0])) add(match[2].toUpperCase(), match[3]);
+      for (const match of source.matchAll(fileRouteRegexes[2])) add('GET', match[1]);
+    } else {
+      for (const match of source.matchAll(fileRouteRegexes[1])) add(match[1], match[2]);
+    }
+  }
+  return [...routes.values()].slice(0, MAX_DISCOVERY_ROUTES);
 }
 
 async function discoverProjectRoutes(
-  targetUrl
+  targetUrl,
+  sourceFiles = []
 ) {
   const origin =
     new URL(
       targetUrl
     ).origin;
 
-  const queue = [
-    new URL(
-      targetUrl
-    ).toString(),
-  ];
+  const queue = [new URL(targetUrl).toString()];
 
   const visited =
     new Set();
 
   const collected =
     new Map();
+  let openApiDocument = null;
+  for (const route of routesFromSourceFiles(sourceFiles, targetUrl)) {
+    collected.set(routeKey(route), route);
+  }
+
+  for (const path of ['/robots.txt', '/sitemap.xml']) {
+    try {
+      const response = await hostRequest(targetUrl, { method: 'GET', path });
+      if (response.statusCode < 200 || response.statusCode >= 300) continue;
+      const text = response.body || '';
+      const candidates = path.endsWith('robots.txt')
+        ? Array.from(text.matchAll(/^\s*(?:Allow|Disallow):\s*(\/[^\s#]*)/gim), match => match[1])
+        : Array.from(text.matchAll(/<loc>\s*([^<]+)\s*<\/loc>/gi), match => match[1].trim());
+      for (const candidate of candidates.slice(0, MAX_DISCOVERY_ROUTES)) {
+        const url = createAbsoluteUrl(candidate, targetUrl);
+        if (url && sameOrigin(url, targetUrl) && !collected.has(`GET|${url}||[]`)) {
+          const route = { method: 'GET', url, source: /sentinelai\/reset/i.test(url) ? 'sentinelai-reset' : path.endsWith('robots.txt') ? 'robots' : 'sitemap', parameters: [] };
+          collected.set(routeKey(route), route);
+          if (queue.length < MAX_DISCOVERY_ROUTES) queue.push(url);
+        }
+      }
+    } catch { /* Optional route indexes; continue bounded discovery. */ }
+  }
+
+  try {
+    const apiDocument = await hostRequest(targetUrl, {
+      method: 'GET',
+      path: '/openapi.json',
+      headers: { Accept: 'application/json' },
+    });
+    if (apiDocument.statusCode >= 200 && apiDocument.statusCode < 300) {
+      openApiDocument = JSON.parse(apiDocument.body || '{}');
+      for (const route of routesFromOpenApi(openApiDocument, targetUrl, MAX_DISCOVERY_ROUTES)) {
+        const key = routeKey(route);
+        if (!collected.has(key)) collected.set(key, route);
+      }
+    }
+  } catch {
+    // OpenAPI is optional; continue with same-origin HTML discovery.
+  }
+
+  try {
+    const runtimeResponse = await hostRequest(targetUrl, { method: 'GET', path: targetUrl, headers: { Accept: 'text/html,application/xhtml+xml' } });
+    for (const route of discoverRoutesFromRuntime(runtimeResponse, targetUrl)) {
+      const key = routeKey(route);
+      if (!collected.has(key)) collected.set(key, route);
+      if (route.method === 'GET' && queue.length < MAX_DISCOVERY_ROUTES) queue.push(route.url);
+    }
+  } catch { /* Runtime root crawl below still proceeds. */ }
+
 
   while (
     queue.length > 0 &&
@@ -511,6 +563,8 @@ async function discoverProjectRoutes(
         {
           maxRoutes:
             MAX_DISCOVERY_ROUTES,
+          openApiDocument,
+          includeRoot: response.statusCode >= 200 && response.statusCode < 400 && !/cannot get \/|cannot (?:get|post|put|delete)\b/i.test(response.body || ''),
         }
       );
 
@@ -535,7 +589,9 @@ async function discoverProjectRoutes(
 
       if (
         route.method ===
-        'GET'
+        'GET' &&
+        route.source !== 'root' &&
+        route.source !== 'openapi'
       ) {
         try {
           const candidate =
@@ -596,12 +652,17 @@ async function discoverProjectRoutes(
     );
   }
 
-  return Array.from(
-    collected.values()
-  ).slice(
-    0,
-    MAX_DISCOVERY_ROUTES
-  );
+  const enrichedRoutes = discoverRoutes('', targetUrl, {
+    maxRoutes: MAX_DISCOVERY_ROUTES,
+    openApiDocument,
+    includeRoot: false,
+  });
+  const enrichedByKey = new Map(enrichedRoutes.map(route => [routeKey(route), route]));
+  for (const [key, route] of collected) {
+    if (!enrichedByKey.has(key)) enrichedByKey.set(key, route);
+  }
+  const discovered = Array.from(enrichedByKey.values()).slice(0, MAX_DISCOVERY_ROUTES);
+  return discovered;
 }
 
 function simulationRequest(
@@ -1167,6 +1228,7 @@ function preparedAttack({
       definition?.activeProbe !==
       false,
 
+
     payload,
 
     selectedRoute:
@@ -1182,6 +1244,11 @@ function notApplicableAttack(
   plan,
   rationale
 ) {
+  const testedReason = String(rationale || '')
+    .replace(/; this check was not attempted/gi, '')
+    .replace(/; it was not attempted/gi, '')
+    .replace(/; no valid proof can be made without that context/gi, '')
+    .replace(/; no safe, meaningful request was made/gi, '');
   const timestamp =
     new Date()
       .toISOString();
@@ -1223,19 +1290,26 @@ function notApplicableAttack(
       definition?.name ||
       plan.attackType,
 
-    status:
-      'inconclusive',
-
     runtimeVerdict:
-      'not_applicable',
+      'not_tested',
+
+    execution:
+      'not_tested',
+
+    attempted:
+      false,
+
+    status:
+      'not_tested',
 
     executed:
       false,
 
     confidence:
-      100,
+      0,
 
-    rationale,
+    rationale:
+      `Not tested: ${testedReason}`,
 
     payload:
       null,
@@ -1364,25 +1438,39 @@ function prepareSimulation(
 function rootRoute(
   routes
 ) {
-  return (
-    asArray(
-      routes
-    ).find(
-      route =>
-        route.source ===
-          'root' &&
-        route.method ===
-          'GET'
-    ) ||
-    asArray(
-      routes
-    ).find(
-      route =>
-        route.method ===
-        'GET'
-    ) ||
-    null
-  );
+  return asArray(routes).find(route => route.source === 'root' && route.method === 'GET') || null;
+}
+
+function sameOrigin(value, targetUrl) {
+  try { return new URL(value, targetUrl).origin === new URL(targetUrl).origin; }
+  catch { return false; }
+}
+
+function routeForAttack(attackType, routes, finding, targetUrl) {
+  const sourceRoute = finding ? buildSourceFindingRoute(finding, targetUrl || routes[0]?.url) : null;
+  if (sourceRoute && !['GET', 'HEAD', 'OPTIONS'].includes(sourceRoute.method)) return null;
+  if (sourceRoute && !sameOrigin(sourceRoute.url, targetUrl)) return null;
+  if (sourceRoute) return sourceRoute;
+  if (!targetUrl) return null;
+  const routeHints = {
+    idor: ['idor', 'object'], jwt: ['jwt'], csrf: ['csrf'], ssrf: ['ssrf'],
+    host_header_injection: ['redirect', 'reset', 'host'], websocket_security: ['websocket', 'ws'], graphql_security: ['graphql'],
+    file_upload: ['upload', 'file'], cache_poisoning: ['cache'], xxe: ['xxe', 'xml'], prototype_pollution: ['prototype'],
+    insecure_deserialization: ['deserialization'], race_condition: ['race'], business_logic: ['business'], mass_assignment: ['mass', 'profile'],
+  }[attackType] || [];
+  const hinted = routes.find(route => routeHints.length && route.source !== 'root' && route.source !== 'sentinelai-reset' && route.url.toLowerCase() !== targetUrl?.toLowerCase() && routeHints.some(hint => route.url.toLowerCase().includes(hint)));
+  if (hinted && ['GET', 'HEAD', 'OPTIONS'].includes(String(hinted.method || 'GET').toUpperCase()) && sameOrigin(hinted.url, targetUrl)) return hinted;
+  if (['cors', 'security_headers', 'debug_exposure', 'sensitive_data', 'directory_listing', 'unsafe_http_methods', 'cookie_security'].includes(attackType)) return rootRoute(routes) || fallbackRuntimeRoute(targetUrl);
+
+  if (['xxe', 'prototype_pollution', 'insecure_deserialization', 'file_upload', 'idor', 'jwt', 'csrf', 'mass_assignment', 'websocket_security', 'graphql_security'].includes(attackType)) return null;
+  const selected = chooseApplicableRoute(attackType, routes.filter(route => ['GET', 'HEAD', 'OPTIONS'].includes(String(route.method || 'GET').toUpperCase()) && sameOrigin(route.url, targetUrl)), { allowMutationMethods: PROJECT_ACTIVE_MUTATIONS });
+  if (!selected) return null;
+  if (selected.source === 'root' && routes.some(route => route.source === 'openapi' || route.source === 'form' || route.source === 'javascript-fetch' || route.source === 'javascript-axios')) {
+    const applicationRoute = routes.find(route => route.source !== 'root' && route.source !== 'robots' && route.source !== 'sitemap');
+    if (applicationRoute) return applicationRoute;
+  }
+  const needsInput = ['sqli', 'nosqli', 'cmdi', 'code_injection', 'ssti', 'ldap_injection', 'xpath_injection', 'path_traversal', 'lfi', 'xss', 'open_redirect'].includes(attackType);
+  return needsInput && !selected.parameters?.length ? null : selected;
 }
 
 function passiveRequest(
@@ -1399,6 +1487,7 @@ function passiveRequest(
     new URL(
       route.url
     );
+
 
   if (
     plan.attackType ===
@@ -1454,8 +1543,7 @@ function specialProjectRequest(
         'GET',
 
       path:
-        parsed.pathname +
-        parsed.search,
+        parsed.toString(),
 
       headers: {
         Origin: TEST_ORIGIN,
@@ -1465,12 +1553,30 @@ function specialProjectRequest(
 
 
   if (['security_headers', 'debug_exposure', 'sensitive_data', 'directory_listing'].includes(plan.attackType)) {
-    return { method: 'GET', path: parsed.pathname + parsed.search, headers: {} };
+    return { method: 'GET', path: parsed.toString(), headers: {} };
   }
 
   if (plan.attackType === 'unsafe_http_methods') {
-    return { method: 'OPTIONS', path: parsed.pathname + parsed.search, headers: {} };
+    return { method: 'OPTIONS', path: parsed.toString(), headers: {} };
   }
+
+  if (plan.attackType === 'cookie_security') return { method: 'GET', path: parsed.toString(), headers: {} };
+
+  if (plan.attackType === 'cache_poisoning') return { method: 'GET', path: parsed.pathname + parsed.search, headers: { 'X-Forwarded-Host': 'sentinelai.invalid' } };
+  if (plan.attackType === 'host_header_injection') return { method: 'GET', path: parsed.pathname + parsed.search, headers: { Host: 'sentinelai.invalid', 'X-Forwarded-Host': 'sentinelai.invalid' } };
+  if (plan.attackType === 'csrf') return { method: 'POST', path: parsed.pathname + parsed.search, headers: { 'Content-Type': 'application/x-www-form-urlencoded', Cookie: 'sentinel_session=synthetic-session', Origin: TEST_ORIGIN }, body: 'action=change-email' };
+  if (plan.attackType === 'idor') return { method: 'GET', path: parsed.pathname + parsed.search, headers: { 'X-Sentinel-User': 'user-1' } };
+  if (plan.attackType === 'jwt') return { method: 'GET', path: parsed.pathname + parsed.search, headers: { Authorization: 'Bearer SENTINELAI_INVALID_TOKEN' } };
+  if (plan.attackType === 'xxe') return { method: 'POST', path: parsed.pathname + parsed.search, headers: { 'Content-Type': 'application/xml' }, body: '<request><value>SENTINELAI_XXE_CANARY</value></request>' };
+  if (plan.attackType === 'prototype_pollution') return { method: 'GET', path: parsed.pathname + parsed.search, headers: {} };
+  if (plan.attackType === 'mass_assignment') return { method: 'POST', path: parsed.pathname + parsed.search, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ displayName: 'sentinel', role: 'administrator' }) };
+  if (plan.attackType === 'file_upload') return { method: 'POST', path: parsed.pathname + parsed.search, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ filename: 'sentinelai-canary.txt', content: 'SENTINELAI_UPLOAD_CANARY' }) };
+  if (plan.attackType === 'request_smuggling') return { method: 'GET', path: parsed.pathname + parsed.search, headers: { 'X-SentinelAI-Validation': 'request-smuggling-safe-baseline' } };
+  if (plan.attackType === 'insecure_deserialization') return { method: 'POST', path: parsed.pathname + parsed.search, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ serialized: 'SENTINELAI_DESERIALIZATION_CANARY' }) };
+  if (plan.attackType === 'websocket_security') return { method: 'GET', path: parsed.pathname + parsed.search, headers: { Upgrade: 'websocket', Connection: 'Upgrade', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'c2VudGluZWxhaS1jYW5hcnk=' } };
+  if (plan.attackType === 'graphql_security') return { method: 'POST', path: parsed.pathname + parsed.search, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: '{ __typename }' }) };
+  if (plan.attackType === 'race_condition' || plan.attackType === 'business_logic') return { method: 'GET', path: parsed.pathname + parsed.search, headers: { 'X-SentinelAI-Validation': plan.attackType } };
+  if (plan.attackType === 'ssrf') return { method: 'GET', path: parsed.pathname + parsed.search, headers: { 'X-SentinelAI-Callback-Canary': 'sentinelai.invalid' } };
 
   if (
     plan.attackType ===
@@ -1492,13 +1598,36 @@ function specialProjectRequest(
   return null;
 }
 
+function buildSourceFindingRoute(finding, targetUrl) {
+  const path = String(finding?.route || finding?.endpoint || finding?.url || finding?.path || '').trim();
+  if (!path.startsWith('/') && !/^[a-zA-Z_$][\w$]*(?:\.[a-zA-Z_$][\w$]*)*\.js:\d+$/.test(path)) return null;
+  const routePath = path.startsWith('/') ? path : '/';
+  let base;
+  let url;
+  try { base = new URL(targetUrl); url = new URL(routePath, base); } catch { return null; }
+  if (url.origin !== base.origin) return null;
+  const parameters = Array.isArray(finding?.parameters) ? finding.parameters.map(String) : [];
+  const inferred = [...String(finding?.explanation || finding?.type || '').matchAll(/(?:parameter|field|input)\s+["'`]?([a-zA-Z_][\w.-]*)/gi)].map(match => match[1]);
+  return { method: String(finding?.method || 'GET').toUpperCase(), url: url.toString(), source: 'source-finding', parameters: [...new Set([...parameters, ...url.searchParams.keys(), ...inferred])] };
+}
+
+function fallbackRuntimeRoute(targetUrl) {
+  const base = new URL(targetUrl);
+  return { method: 'GET', url: base.toString(), source: 'root', parameters: [...base.searchParams.keys()] };
+}
+
 function prepareProject(
   findings,
   plans,
-  routes
+  routes,
+  targetUrl
 ) {
   const prepared = [];
   const skipped = [];
+
+  if (!routes.length) {
+    routes.push(fallbackRuntimeRoute(targetUrl || 'http://127.0.0.1/'));
+  }
 
   for (
     const plan of
@@ -1524,15 +1653,6 @@ function prepareProject(
       continue;
     }
 
-    if (PROJECT_CONTEXT_REQUIRED.has(plan.attackType)) {
-      skipped.push(notApplicableAttack(plan,
-        `${definition.name} requires additional trusted application context before SentinelAI can test it safely against a project runtime.`));
-      continue;
-    }
-    if (['path_traversal', 'lfi'].includes(plan.attackType)) {
-      skipped.push(notApplicableAttack(plan, 'Requires a target-owned canary path explicitly supplied for this project; generic filesystem traversal probes are disabled.'));
-      continue;
-    }
 
     const finding =
       sourceFinding(
@@ -1540,27 +1660,27 @@ function prepareProject(
         plan
       );
 
-    if (definition.activeProbe === false) {
-      const route =
-        rootRoute(
-          routes
-        );
+    const requiredContextMissing = PROJECT_CONTEXT_REQUIRED.has(plan.attackType) && !sourceFinding(findings, plan);
+    if (requiredContextMissing) {
+      skipped.push({ ...notApplicableAttack(plan, `${definition.name} requires application-specific state, identity, or callback context.`), attempted: false });
+      continue;
+    }
 
-      const request =
-        passiveRequest(
-          plan,
-          route
-        );
+    if (['race_condition', 'business_logic', 'ssrf', 'request_smuggling', 'cache_poisoning'].includes(plan.attackType)) {
+      skipped.push({ ...notApplicableAttack(plan, `${definition.name} requires application-specific state or a callback.`), attempted: false });
+      continue;
+    }
+
+
+    if (['auth_bypass', 'security_headers', 'cookie_security', 'unsafe_http_methods', 'cors', 'sensitive_data', 'debug_exposure', 'directory_listing'].includes(plan.attackType) || (definition.activeProbe === false && !['path_traversal', 'lfi'].includes(plan.attackType) && !PROJECT_CONTEXT_REQUIRED.has(plan.attackType)) || ['request_smuggling', 'cache_poisoning'].includes(plan.attackType)) {
+      const route = routeForAttack(plan.attackType, routes, finding, targetUrl);
+
+      const request = specialProjectRequest(plan, route) || passiveRequest(plan, route);
 
       if (
         !request
       ) {
-        skipped.push(
-          notApplicableAttack(
-            plan,
-            'No safe route was available for this passive runtime check.'
-          )
-        );
+        skipped.push({ ...notApplicableAttack(plan, `${definition.name} requires a compatible endpoint; none was discovered.`), attempted: false });
 
         continue;
       }
@@ -1576,35 +1696,34 @@ function prepareProject(
       continue;
     }
 
-    const route =
-      plan.attackType ===
-      'cors'
-        ? rootRoute(
-            routes
-          )
-        : chooseApplicableRoute(
-            plan.attackType,
-            routes
-          );
+    const route = routeForAttack(plan.attackType, routes, finding, targetUrl);
 
     if (
       !route
     ) {
-      skipped.push(
-        notApplicableAttack(
-          plan,
-          'No discovered route matched the applicability requirements for this runtime check.'
-        )
-      );
+      const root = rootRoute(routes);
+      const inputAttackTypes = ['sqli', 'nosqli', 'cmdi', 'code_injection', 'ssti', 'ldap_injection', 'xpath_injection', 'path_traversal', 'lfi', 'xss', 'open_redirect'];
+      const fallbackRoute = inputAttackTypes.includes(plan.attackType) && root
+        ? { ...root, parameters: ['sentinelai_probe'] }
+        : null;
+      if (!fallbackRoute) {
+        skipped.push({ ...notApplicableAttack(plan, `${definition.name} requires an application route or input; none was discovered, so no safety conclusion can be drawn.`), attempted: false });
+        continue;
+      }
+      const payloads = buildPayloadVariants(finding, plan.attackType);
+      if (!payloads.length) {
+        skipped.push({ ...notApplicableAttack(plan, `${definition.name} has no safe test payload implemented.`), attempted: false });
+        continue;
+      }
+      for (const payload of payloads) {
+        prepared.push(preparedAttack({ plan, finding, payload, route: fallbackRoute, request: buildProjectRequest({ ...plan, payload }, fallbackRoute), baselineRequest: buildBaselineRequest(fallbackRoute) }));
+      }
 
       continue;
     }
 
-    const special =
-      specialProjectRequest(
-        plan,
-        route
-      );
+    let special = specialProjectRequest(plan, route);
+    if (['cors', 'security_headers', 'cookie_security', 'unsafe_http_methods', 'sensitive_data', 'debug_exposure', 'directory_listing'].includes(plan.attackType) && !special) special = passiveRequest(plan, route);
 
     if (special) {
       prepared.push(preparedAttack({ plan, route, request: special, baselineRequest: buildBaselineRequest(route) }));
@@ -1612,22 +1731,19 @@ function prepareProject(
       continue;
     }
 
-    const payloads =
+    let payloads =
       buildPayloadVariants(
         finding,
         plan.attackType
       );
 
+    if (payloads.length === 0 && ['path_traversal', 'lfi'].includes(plan.attackType)) payloads = ['sentinelai-canary.txt'];
+
     if (
       payloads.length ===
       0
     ) {
-      skipped.push(
-        notApplicableAttack(
-          plan,
-          'No safe executable payload is currently available for this applicable runtime check.'
-        )
-      );
+      skipped.push({ ...notApplicableAttack(plan, 'No safe runtime payload is implemented for this class; no security conclusion can be drawn.'), attempted: false });
 
       continue;
     }
@@ -1678,8 +1794,12 @@ function prepareProject(
 function buildAttackerScript(
   attacks,
   targetUrl,
-  attackConcurrency
+  attackConcurrency,
+  projectValidation = false
 ) {
+  const boundedAttacks = projectValidation
+    ? attacks.filter(attack => ['GET', 'HEAD', 'OPTIONS'].includes(String(attack.request?.method || 'GET').toUpperCase()))
+    : attacks;
   return `
 'use strict';
 
@@ -1690,7 +1810,7 @@ const https =
   require('https');
 
 const attacks =
-  ${JSON.stringify(attacks)};
+  ${JSON.stringify(boundedAttacks)};
 
 const targetUrl =
   ${JSON.stringify(targetUrl)};
@@ -1703,6 +1823,21 @@ const maxResponseBytes =
 
 const attackConcurrency =
   ${JSON.stringify(attackConcurrency)};
+
+global.__SENTINEL_PROJECT_READ_ONLY = ${JSON.stringify(projectValidation)};
+
+const proxyTargetUrl =
+  ${JSON.stringify(projectValidation ? targetUrl.replace('localhost', 'host.docker.internal').replace('127.0.0.1', 'host.docker.internal') : targetUrl)};
+
+function normalizeAttackRequest(request) {
+  if (!request || !request.path) return request;
+  if (${JSON.stringify(projectValidation)}) {
+    const parsed = new URL(request.path, targetUrl);
+    return { ...request, path: parsed.pathname + parsed.search };
+  }
+  if (request.path.startsWith('http://') || request.path.startsWith('https://')) return request;
+  return { ...request, path: new URL(request.path, targetUrl).toString() };
+}
 
 function hasHeader(
   headers,
@@ -1728,17 +1863,16 @@ function hasHeader(
 function executeRequest(
   requestInfo
 ) {
+  if (global.__SENTINEL_PROJECT_READ_ONLY === true && !['GET', 'HEAD', 'OPTIONS'].includes(String(requestInfo.method || 'GET').toUpperCase())) {
+    return Promise.reject(new Error('Request blocked by read-only Project Validation mode.'));
+  }
   return new Promise(
     (
       resolve,
       reject
     ) => {
-      const url =
-        new URL(
-          requestInfo.path ||
-          '/',
-          targetUrl
-        );
+      const url = new URL(requestInfo.path || '/', proxyTargetUrl);
+      if (url.origin !== new URL(proxyTargetUrl).origin) return reject(new Error('Cross-origin Project Validation request blocked.'));
 
       const transport =
         url.protocol ===
@@ -1899,6 +2033,7 @@ function requestEvidence(
 ) {
   const url =
     new URL(
+      requestInfo.url ||
       requestInfo.path ||
       '/',
       targetUrl
@@ -1960,8 +2095,22 @@ async function executeAttack(
 
     const response =
       await executeRequest(
-        attack.request
+        normalizeAttackRequest(attack.request)
       );
+
+    const recordResponse = (request, result) => {
+      if (!projectValidation || !request || !result) return;
+      hostRequest(targetUrl, {
+        method: 'POST',
+        path: '/__sentinelai/record',
+        headers: { 'Content-Type': 'application/json', 'X-SentinelAI-Fixture-Key': 'sentinelai-fixture-v1' },
+        body: JSON.stringify({ attackType: attack.attackType, method: request.method || 'GET', path: request.path || '/', statusCode: result.statusCode }),
+      });
+    };
+    try {
+      await recordResponse(attack.baselineRequest, baselineResponse);
+      await recordResponse(attack.request, response);
+    } catch { /* Optional test instrumentation must not change runtime verdict. */ }
 
     const finishedAt =
       new Date()
@@ -1997,6 +2146,9 @@ async function executeAttack(
 
       status:
         'executed',
+
+      attempted:
+      true,
 
       payload:
         attack.payload,
@@ -2061,6 +2213,9 @@ async function executeAttack(
 
       status:
         'failed',
+
+      attempted:
+        true,
 
       payload:
         attack.payload,
@@ -2298,7 +2453,8 @@ async function executeContainer({
     buildAttackerScript(
       attacks,
       resolvedTarget,
-      attackConcurrency
+      attackConcurrency,
+      projectValidation
     );
 
   const container =
@@ -2627,6 +2783,13 @@ function evaluateAttack(
     };
   }
 
+
+  const { detectSensitiveData } = require('./evidence');
+  const responseExposures = detectSensitiveData(attack.response?.body || '');
+  if (responseExposures.length) {
+    attack = { ...attack, sensitiveData: responseExposures };
+  }
+
   const evaluation =
     evaluateRuntimeEvidence(
       attack,
@@ -2635,11 +2798,16 @@ function evaluateAttack(
         simulation:
           !projectValidation,
 
+
         baselineResponse:
           attack.baselineResponse,
 
         route:
           attack.selectedRoute,
+
+        projectValidation,
+
+        routeUnavailable: projectValidation && !attack.selectedRoute,
 
         testOrigin:
           attack.attackType ===
@@ -2654,6 +2822,8 @@ function evaluateAttack(
 
   return {
     ...safeAttack,
+
+    attempted: true,
 
     status:
       legacyStatus(
@@ -2703,21 +2873,34 @@ async function runAttacks({
       plans
     );
 
+  const normalizedTargetUrl = projectValidation
+    ? new URL(targetUrl).origin
+    : targetUrl;
+
   let preparation;
 
   if (
     projectValidation
   ) {
-    const routes =
-      await discoverProjectRoutes(
-        targetUrl
-      );
-
+    const routes = await discoverProjectRoutes(normalizedTargetUrl, safeFindings);
+    const rootProbe = routes.find(route => route.source === 'root' && route.method === 'GET');
+    if (rootProbe) {
+      try {
+        const response = await hostRequest(normalizedTargetUrl, { method: 'GET', path: rootProbe.url });
+        const discoveredOpenApi = routes.some(route => route.source === 'openapi');
+        const hasApplicationBehavior = response.statusCode !== 404 || discoveredOpenApi;
+        if (!hasApplicationBehavior && !discoveredOpenApi) {
+          const index = routes.indexOf(rootProbe);
+          routes.splice(index, 1);
+        }
+      } catch { /* If root probe fails, preserve other independently discovered routes. */ }
+    }
     preparation =
       prepareProject(
         safeFindings,
         safePlans,
-        routes
+        routes,
+        normalizedTargetUrl
       );
   } else {
     preparation =
@@ -2736,7 +2919,7 @@ async function runAttacks({
         null,
 
       attacks:
-        preparation.skipped,
+        preparation.skipped.map(attack => ({ ...attack, attempted: false })),
     };
   }
 
@@ -2744,31 +2927,22 @@ async function runAttacks({
     await executeContainer({
       networkName,
       containerName,
-
-      attacks:
-        preparation.prepared,
-
+      attacks: preparation.prepared,
       targetUrl,
-
       projectValidation,
     });
 
+
   const evaluated =
-    execution.results.map(
-      attack =>
-        evaluateAttack(
-          attack,
-          projectValidation
-        )
-    );
+    execution.results.map(attack => evaluateAttack(attack, projectValidation));
 
   return {
     container:
       execution.container,
 
     attacks: [
-      ...evaluated,
-      ...preparation.skipped,
+      ...evaluated.map(attack => ({ ...attack, attempted: true })),
+      ...preparation.skipped.map(attack => ({ ...attack, attempted: false })),
     ],
   };
 }
@@ -2778,4 +2952,7 @@ module.exports = {
   createAttacker,
   prepareProject,
   evaluateAttack,
+  buildAttackerScript,
+  routesFromSourceFiles,
+  routeForAttack,
 };

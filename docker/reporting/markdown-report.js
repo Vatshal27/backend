@@ -38,16 +38,30 @@ function renderProjectSummary(lines, summary, executed) {
     lines.push('');
     return;
   }
+  if (summary.executionState === 'target_unavailable') {
+    lines.push('No security conclusion is available from this run: the target returned only gateway/server errors. Restart it and rerun validation.');
+    lines.push('');
+    return;
+  }
   const confirmed = summary.confirmed ?? 0;
   const exposures = summary.observedExposures ?? 0;
+
   if (confirmed > 0 || exposures > 0) {
-    lines.push(
-      `SentinelAI identified ${confirmed} confirmed vulnerability result(s) and ${exposures} observed sensitive-data exposure(s) requiring review.`
-    );
+    if (confirmed === 0 && exposures > 0) {
+      lines.push(`No exploit was confirmed in the tested surfaces. ${exposures} security configuration or data exposure item(s) were observed for review.`);
+    } else {
+      lines.push(`SentinelAI identified ${confirmed} confirmed vulnerability result(s) and ${exposures} observed exposure(s) requiring review.`);
+    }
   } else {
     lines.push(
-      'SentinelAI did not confirm a vulnerability or sensitive-data exposure in the checks performed.'
+      'No issue was observed in the tested surfaces during this run.'
     );
+    if ((summary.notTested ?? summary.notApplicable ?? 0) > 0) {
+      lines.push('For additional coverage, provide a matching route/input/context for the attack classes listed below.');
+    }
+  }
+  if (summary.executionState === 'target_unavailable') {
+    lines.push('Target availability: the application returned gateway/server errors; no security conclusion can be drawn. Restart the app and rerun validation.');
   }
   lines.push('');
   lines.push('### Project Security Results');
@@ -57,7 +71,8 @@ function renderProjectSummary(lines, summary, executed) {
   lines.push(`| Confirmed vulnerabilities | ${confirmed} |`);
   lines.push(`| Observed exposures | ${exposures} |`);
   lines.push(`| Inconclusive | ${summary.inconclusive ?? 0} |`);
-  lines.push(`| Not reproduced | ${summary.notReproduced ?? 0} |`);
+  lines.push(`| No issue observed in tested surfaces | ${summary.notReproduced ?? 0} |`);
+  lines.push(`| Additional attack classes with no matching route/input/context | ${summary.notTested ?? summary.notApplicable ?? 0} |`);
   lines.push(`| Runtime tests | ${summary.runtimeTests ?? 0} |`);
   lines.push(`| Planned probes | ${summary.plannedProbes ?? 0} |`);
   lines.push(`| Skipped probes | ${summary.skippedProbes ?? 0} |`);
@@ -181,6 +196,8 @@ function renderExposures(lines, exposures) {
         exposure?.maskedValue || '[REDACTED]'
       )}\``
     );
+    if (exposure?.fieldPath || exposure?.location) lines.push(`- **Field:** \`${inlineCode(exposure.fieldPath || exposure.location)}\``);
+    if (exposure?.remediation) lines.push(`- **Recommended remediation:** ${clean(exposure.remediation)}`);
     lines.push('');
     lines.push(
       'The complete sensitive value is intentionally not stored in this report.'
@@ -207,6 +224,11 @@ function renderRuntimeValidation(lines, projectValidation) {
     Array.isArray(projectValidation.runtime?.validations)
       ? projectValidation.runtime.validations
       : [];
+  const coverage = projectValidation.coverage || {};
+  if (coverage.planned !== undefined) {
+    lines.push(`**Coverage:** ${coverage.executed ?? 0} checks attempted; ${coverage.notTested ?? coverage.notApplicable ?? 0} additional classes have no matching route/input/context at this URL.`);
+    lines.push('');
+  }
   if (!attacks.length) {
     lines.push('No runtime security probes were executed.');
     lines.push('');
@@ -222,8 +244,7 @@ function renderRuntimeValidation(lines, projectValidation) {
         formatAttackType(attack?.attackType)
       )} | ${escapeTable(
         formatVerdict(
-          validation?.result ||
-          attack?.status ||
+          attack?.attempted === false ? 'not_tested' : validation?.result || attack?.runtimeVerdict || attack?.status ||
           'unknown'
         )
       )} | ${escapeTable(
@@ -238,8 +259,7 @@ function renderRuntimeValidation(lines, projectValidation) {
     const validation =
       getValidation(validations, attack);
     const verdict =
-      validation?.result ||
-      attack?.status ||
+      attack?.attempted === false ? 'not_tested' : validation?.result || attack?.runtimeVerdict || attack?.status ||
       'unknown';
     lines.push(
       `### Probe ${index + 1}: ${formatAttackType(
@@ -250,6 +270,12 @@ function renderRuntimeValidation(lines, projectValidation) {
     lines.push(
       `- **Verdict:** ${formatVerdict(verdict)}`
     );
+    if (attack?.attempted === false && attack?.rationale) {
+      lines.push(`- **Coverage note:** No matching route/input/context: ${clean(attack.rationale).replace(/^Not tested:\s*/i, '')}`);
+    }
+    if (attack?.attempted === false && !attack?.rationale) {
+      lines.push('- **Coverage note:** No matching route, input, or required context was discovered at this URL.');
+    }
     if (attack?.target) {
       lines.push(
         `- **Target:** \`${inlineCode(
@@ -435,6 +461,22 @@ function renderMarkdownReport(report) {
   lines.push(
     '**Report Type:** Compiled Security Report'
   );
+  if (report?.scope?.description) {
+    lines.push(`**Scope:** ${clean(report.scope.description)}`);
+  }
+  if (report?.scope?.filesScanned !== undefined) {
+    lines.push(`**Source files scanned:** ${Number(report.scope.filesScanned) || 0}`);
+  }
+  if (report?.scope?.scannerCoverage?.status) {
+    const coverage = report.scope.scannerCoverage;
+    const tools = Object.entries(coverage.tools || {})
+      .map(([name, tool]) => `${name}: ${tool.status}${tool.exitCode !== undefined ? ` (exit ${tool.exitCode})` : ''}`)
+      .join('; ');
+    lines.push(`**Static scanner coverage:** ${clean(coverage.status)}${tools ? ` — ${clean(tools)}` : ''}`);
+  }
+  if (report?.scope?.limitations?.length) {
+    lines.push(`**Limitations:** ${report.scope.limitations.map(clean).join(' ')}`);
+  }
   lines.push('');
   lines.push(
     '> Local SentinelAI report files are retained for 24 hours and are then automatically removed.'

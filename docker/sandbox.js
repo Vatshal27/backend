@@ -434,15 +434,28 @@ const categories =
         categories
       );
 
-      const targetName =
-        `sentinelai-target-${sandboxId}`;
+    const targetName =
+      `sentinelai-target-${sandboxId}`;
 
-      targetDetails =
+    const targetEnvironment = {};
+    if (mode === 'project-validation') {
+      try {
+        const listener = new URL(runtimeTarget);
+        const fixtureProbe = await httpRequest(listener.toString(), { method: 'GET', path: '/__sentinelai/fixture' });
+        if (fixtureProbe.statusCode >= 200 && fixtureProbe.statusCode < 300) {
+          const identity = JSON.parse(fixtureProbe.body || '{}');
+          if (identity.fixtureId === 'sentinelai-raerr-disposable-v1') targetEnvironment.SENTINELAI_FIXTURE_KEY = 'sentinelai-fixture-v1';
+        }
+      } catch { /* Target-specific evidence collection is optional. */ }
+    }
+
+    targetDetails =
         await createTarget(
           network.id,
           network.name,
           targetName,
-          targetCode
+          targetCode,
+          targetEnvironment
         );
 
       if (

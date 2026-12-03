@@ -63,6 +63,9 @@ function parameterMatches(
       ? definition.parameterHints
       : [];
 
+  if (hints.length && route.schemaParameterHints?.some(parameter =>
+    hints.some(hint => normalize(parameter).split('.').at(-1) === normalize(hint)))) return true;
+
   if (hints.length === 0) {
     return false;
   }
@@ -73,8 +76,8 @@ function parameterMatches(
     parameter =>
       hints.some(
         hint =>
-          normalize(parameter) ===
-          normalize(hint)
+          normalize(parameter).split('.').at(-1) === normalize(hint) ||
+          normalize(parameter).split('.').some(segment => normalize(hint).startsWith(segment) || segment.startsWith(normalize(hint)))
       )
   );
 }
@@ -152,15 +155,18 @@ function routeIsApplicable(
     return false;
   }
 
-  if (
-    attackType ===
-    'auth_bypass'
-  ) {
-    return routeHintMatches(
-      definition,
-      route
-    );
+  if (attackType === 'auth_bypass') return routeHintMatches(definition, route);
+
+  if (['sqli', 'nosqli', 'cmdi', 'code_injection', 'ssti', 'ldap_injection', 'xpath_injection', 'xss', 'open_redirect', 'path_traversal', 'lfi'].includes(attackType)) {
+    return routeParameters(route).length > 0 || Boolean(route?.source === 'source-finding');
   }
+
+  if (['idor', 'jwt', 'csrf', 'mass_assignment', 'race_condition', 'business_logic', 'ssrf', 'host_header_injection', 'websocket_security', 'graphql_security', 'request_smuggling', 'cache_poisoning', 'xxe', 'prototype_pollution', 'insecure_deserialization', 'file_upload'].includes(attackType)) {
+    return true;
+  }
+
+  if (attackType === 'unsafe_http_methods' && ['GET', 'HEAD', 'OPTIONS'].includes(method)) return true;
+  if (attackType === 'open_redirect' && routeParameters(route).some(parameter => /redirect|return|next|url|continue/i.test(parameter))) return true;
 
   if (['security_headers', 'debug_exposure', 'sensitive_data', 'unsafe_http_methods', 'directory_listing', 'cors'].includes(attackType)) {
     return true;

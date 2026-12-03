@@ -9,17 +9,11 @@ rules:
     severity: ERROR
 
     message: >
-      SQL query is built using string concatenation with user-controlled data.
+      SQL query call directly receives request-derived data; review exact data flow and use parameterized queries.
 
     patterns:
 
-      - pattern-either:
-
-          - pattern: |
-              $QUERY = $SQL + $INPUT
-
-          - pattern: |
-              $QUERY = $SQL + $REQ.$FIELD
+      - pattern: $DB.query($REQ.$FIELD, ...)
 
     metadata:
       category: security
@@ -36,20 +30,14 @@ rules:
     severity: ERROR
 
     message: >
-      User-controlled input reaches command execution.
+      Request-derived data is passed directly as an argument to a shell execution call.
 
     patterns:
 
       - pattern-either:
-
-          - pattern: |
-              exec($CMD, ...)
-
-          - pattern: |
-              child_process.exec($CMD, ...)
-
-          - pattern: |
-              $CP.exec($CMD, ...)
+          - pattern: exec($REQ.$FIELD, ...)
+          - pattern: child_process.exec($REQ.$FIELD, ...)
+          - pattern: $CP.exec($REQ.$FIELD, ...)
 
     metadata:
       category: security
@@ -65,17 +53,12 @@ rules:
     severity: WARNING
 
     message: >
-      User input is directly inserted into HTML response.
+      Request-derived data is sent directly in an HTML response; verify output encoding and response context.
 
     patterns:
 
       - pattern-either:
-
-          - pattern: |
-              res.send(`...${$INPUT}...`)
-
-          - pattern: |
-              res.write(`...${$INPUT}...`)
+          - pattern: res.send($REQ.$FIELD)
 
 
     metadata:

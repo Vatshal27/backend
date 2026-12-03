@@ -61,11 +61,17 @@ function createMachineAttack(
               null,
           }
         : null,
+    attempted: attack.attempted === true,
+    runtimeVerdict: attack.runtimeVerdict || null,
+    execution: attack.execution || null,
     sensitiveData:
       Array.isArray(
         attack.sensitiveData
       )
-        ? attack.sensitiveData
+        ? attack.sensitiveData.map(item => ({
+            ...item,
+            remediation: item.remediation || null,
+          }))
         : [],
     startedAt:
       attack.startedAt ||
@@ -141,6 +147,9 @@ function createMachineReport(
     project:
       report.project ||
       null,
+    scope:
+      report.scope ||
+      null,
     target:
       report.target ||
       null,
@@ -170,6 +179,8 @@ function createMachineReport(
     projectValidation: {
       ...report
         .projectValidation,
+      coverage: report.projectValidation?.coverage || null,
+      summary: report.projectValidation?.summary || report.summary || {},
       runtime:
         createRuntime(
           report

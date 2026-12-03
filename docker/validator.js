@@ -8,6 +8,7 @@ const VALID_VERDICTS =
     'inconclusive',
     'failed',
     'not_applicable',
+    'not_tested',
   ]);
 
 function asArray(value) {
@@ -29,6 +30,7 @@ function provenanceFor(attack = {}, mode = null) {
 
 function executionState(attack = {}) {
   if (attack.status === 'failed' || attack.runtimeVerdict === 'failed') return 'failed';
+  if (attack.attempted === true) return 'executed';
   if (attack.executed === false || attack.execution === 'skipped') return 'skipped';
   if (attack.execution === 'executed') return 'executed';
   if (Number.isInteger(attack.response?.statusCode) && attack.response.statusCode >= 100 &&
@@ -61,6 +63,8 @@ function attackSource(
 function runtimeVerdict(
   attack
 ) {
+  if (attack?.runtimeVerdict === 'not_tested') return 'not_tested';
+  if (Number(attack?.response?.statusCode) >= 500) return 'inconclusive';
   if (['confirmed', 'observed_exposure', 'not_reproduced'].includes(attack?.runtimeVerdict)) {
     const hasResponse = Number.isInteger(attack?.response?.statusCode) &&
       attack.response.statusCode >= 100 && attack.response.statusCode <= 599;
@@ -162,6 +166,7 @@ function validationFromAttack(
   return {
     provenance,
     execution,
+    attempted: attack?.attempted === true,
     projectConfirmed: verdict === 'confirmed' && !provenance.synthetic && provenance.mode === 'project-validation',
     id:
       `validation-${

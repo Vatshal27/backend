@@ -276,6 +276,28 @@ function identifyRuntime(result) {
   return 'HTTP Application';
 }
 
+function discoverRoutesFromRuntime(result, baseUrl) {
+  if (!result || typeof result.body !== 'string') return [];
+  const base = new URL(baseUrl);
+  const routes = new Map();
+  const add = (method, rawUrl, parameters = []) => {
+    try {
+      const url = new URL(rawUrl, base);
+      if (url.origin !== base.origin) return;
+      const route = { method: String(method || 'GET').toUpperCase(), url: url.toString(), source: 'runtime-discovery', parameters: [...new Set([...parameters, ...url.searchParams.keys()])] };
+      routes.set(`${route.method}|${route.url}`, route);
+    } catch { /* Ignore malformed discovered URLs. */ }
+  };
+  for (const match of result.body.matchAll(/<a\b[^>]*href=["']([^"']+)["']/gi)) add('GET', match[1]);
+  for (const form of result.body.matchAll(/<form\b([^>]*)>([\s\S]*?)<\/form>/gi)) {
+    const action = form[1].match(/action=["']([^"']+)["']/i)?.[1] || base.pathname;
+    const method = form[1].match(/method=["']([^"']+)["']/i)?.[1] || 'GET';
+    const params = [...form[2].matchAll(/\bname=["']([^"']+)["']/gi)].map(item => item[1]);
+    add(method, action, params);
+  }
+  return [...routes.values()].slice(0, 100);
+}
+
 function shouldIgnorePort(port) {
   if (
     IGNORED_PORTS.has(port)
@@ -549,4 +571,6 @@ async function checkRuntime(targetUrl) {
 module.exports = {
   discoverRuntimes,
   checkRuntime,
+  identifyRuntime,
+  discoverRoutesFromRuntime,
 };

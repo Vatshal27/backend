@@ -12,6 +12,7 @@ function emptySummary() {
     inconclusive: 0,
     notReproduced: 0,
     notApplicable: 0,
+    notTested: 0,
     executed: 0,
     skipped: 0,
     unknown: 0,
@@ -27,6 +28,12 @@ function normalizeSummary(summary) {
     ...emptySummary(),
     ...(summary || {}),
   };
+}
+
+function summaryWithCoverage(summary, coverage) {
+  const normalized = normalizeSummary(summary);
+  normalized.notTested = coverage?.notTested ?? normalized.notTested ?? normalized.notApplicable ?? 0;
+  return normalized;
 }
 
 function createSelfTest(report) {
@@ -111,6 +118,19 @@ function createProjectValidation(report) {
     };
   }
 
+  const runtime = {
+    attacks: report.runtime?.attacks || [],
+    validations: report.runtime?.validations || [],
+  };
+  const actionable = runtime.attacks.filter(attack => attack.attempted === true);
+  const allGatewayFailures = actionable.length > 0 && actionable.every(attack => Number(attack.response?.statusCode) >= 500);
+  const effectiveRuntime = allGatewayFailures
+    ? { ...runtime, attacks: runtime.attacks.map(attack => attack.attempted ? { ...attack, runtimeVerdict: 'inconclusive', status: 'inconclusive', rationale: 'The target returned HTTP 5xx; application behavior could not be assessed.' } : attack) }
+    : runtime;
+  const effectiveValidations = allGatewayFailures
+    ? runtime.validations.map(validation => ({ ...validation, result: 'inconclusive', projectConfirmed: false, rationale: 'The target returned HTTP 5xx; application behavior could not be assessed.' }))
+    : runtime.validations;
+
   return {
     executed: true,
     coverage: report.coverage || createCoverage(),
@@ -121,21 +141,16 @@ function createProjectValidation(report) {
       report.startedAt || null,
     finishedAt:
       report.finishedAt || null,
-    summary: { ...normalizeSummary(report.summary), executionState: 'completed' },
+    summary: allGatewayFailures
+      ? { ...summaryWithCoverage(report.summary, report.coverage), confirmed: 0, observedExposures: 0, observedSensitiveData: 0, notReproduced: 0, inconclusive: actionable.length, runtimeFailed: actionable.length, executionState: 'target_unavailable' }
+      : { ...summaryWithCoverage(report.summary, report.coverage), executionState: 'completed' },
     target:
       report.target || null,
     runtime: {
-      attacks:
-        report.runtime?.attacks || [],
-      validations:
-        report.runtime?.validations || [],
+      attacks: effectiveRuntime.attacks,
+      validations: effectiveValidations,
     },
-    exposures:
-      Array.isArray(
-        report.exposures
-      )
-        ? report.exposures
-        : [],
+    exposures: allGatewayFailures ? [] : (Array.isArray(report.exposures) ? report.exposures : []),
     events:
       Array.isArray(
         report.events

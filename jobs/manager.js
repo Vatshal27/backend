@@ -7,6 +7,7 @@ function createJobManager({ maxConcurrent = 1, maxJobs = 30, maxEvents = 200,
   const jobs = new Map();
   const queue = [];
   const listeners = new Map();
+  const runtimeStartWaiters = new Map();
   let active = 0;
   let closed = false;
   const terminal = job => ['completed', 'failed', 'cancelled'].includes(job.status);
@@ -57,6 +58,12 @@ function createJobManager({ maxConcurrent = 1, maxJobs = 30, maxEvents = 200,
       job.promise = (async () => {
         try {
           const result = await job.task({ signal: job.controller.signal, emit: event => emit(job, event),
+            waitForRuntimeValidation: () => new Promise(resolve => {
+              const timer = setTimeout(() => { runtimeStartWaiters.delete(job.id); resolve(false); }, 30000);
+              timer.unref?.();
+              runtimeStartWaiters.set(job.id, () => { clearTimeout(timer); runtimeStartWaiters.delete(job.id); resolve(true); });
+              if (job.controller.signal.aborted) { clearTimeout(timer); runtimeStartWaiters.delete(job.id); resolve(false); }
+            }),
             checkpoint: value => {
               if (terminal(job)) return null;
               job.result = sanitize(value);
@@ -74,6 +81,7 @@ function createJobManager({ maxConcurrent = 1, maxJobs = 30, maxEvents = 200,
           clearTimeout(timer);
           job.task = null;
           job.controller = null;
+          runtimeStartWaiters.delete(job.id);
           active--;
                 emit(job, { stage: 'job', status: job.status,
             description: job.status === 'completed' ? 'Execution completed.' : job.error || 'Execution cancelled.' });
@@ -97,13 +105,24 @@ function createJobManager({ maxConcurrent = 1, maxJobs = 30, maxEvents = 200,
       return snapshot(job);
     },
     get(id) { prune(); return snapshot(jobs.get(id)); },
+
     stats() { return { active, queued: queue.length, retained: jobs.size }; },
+    startRuntimeValidation(id) {
+      const job = jobs.get(id);
+      const start = runtimeStartWaiters.get(id);
+      if (!job || job.status !== 'running' || !start) return false;
+      start();
+      emit(job, { stage: 'project-validation', status: 'running', description: 'Project Validation authorized to start from the static scan checkpoint.' });
+      return true;
+    },
+
     cancel(id) {
       const job = jobs.get(id);
       if (!job) return null;
       if (terminal(job) || job.cancelRequested) return snapshot(job);
       job.cancelRequested = true;
       job.controller.abort(new Error('Cancelled by user.'));
+      runtimeStartWaiters.get(id)?.();
       if (job.status === 'queued') {
         const index = queue.indexOf(job);
         if (index !== -1) queue.splice(index, 1);

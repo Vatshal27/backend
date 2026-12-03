@@ -100,6 +100,10 @@ function normaliseFinding(
     finding,
     index
 ) {
+    const rawLine = finding.line;
+    const lineNumber = typeof rawLine === 'number' ? rawLine : /^\d+$/.test(String(rawLine || '')) ? Number(rawLine) : null;
+    if (!Number.isSafeInteger(lineNumber) || lineNumber < 1) return null;
+
     let attackType =
         String(
             finding.attackType ||
@@ -176,11 +180,7 @@ function normaliseFinding(
                 finding.file ||
                 'Unknown'
             ),
-        line:
-            String(
-                finding.line ||
-                ''
-            ),
+        line: lineNumber,
         explanation:
             String(
                 finding.explanation ||

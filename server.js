@@ -81,7 +81,7 @@ app.use('/security', createSecurityRouter({
             'Authentication, API specification and real-browser checks are unsupported.',
         ],
     }),
-    execute: async (request, { signal, emit, checkpoint }) => {
+    execute: async (request, { signal, emit, checkpoint, waitForRuntimeValidation }) => {
         emit({ stage: 'source-analysis', status: 'running', description: 'Running existing static source analysis.' });
         const staticFindings = await runStaticAnalysis(
             request.files.map(file => ({ path: file.path, code: file.content })),
@@ -104,7 +104,6 @@ app.use('/security', createSecurityRouter({
             llmUsed: false, llmEnabled: false,
             provenance: { mode: 'workspace-source-analysis', synthetic: false, project: true },
         };
-        checkpoint(checkpointBase);
         const sourceFileCount = request.files.filter(file => /\.(?:js|mjs|cjs|ts|py|go|php|java|rb|cs|cpp|c|rs|html|css|jsx|tsx|vue|svelte|sql|sh)$/i.test(file.path)).length;
         const configuredLlmEnabled = String(process.env.LLM_ENABLED || 'false').toLowerCase() === 'true';
         const llmEnabled = configuredLlmEnabled && request.profile !== 'dependencies' && request.profile !== 'infrastructure';
@@ -115,11 +114,17 @@ app.use('/security', createSecurityRouter({
         let llmReason = !configuredLlmEnabled ? 'LLM analysis was disabled.'
             : !llmEnabled ? 'LLM source review was skipped for this non-source profile.'
                 : 'LLM analysis was not executed.';
+        checkpoint(checkpointBase);
         if (llmEnabled && sourceFileCount > 0) {
             checkpoint({ ...checkpointBase, llmEnabled: true, llmReason: 'Local LLM analysis is running.' });
             emit({ stage: 'llm-analysis', status: 'running', description: 'Running optional local LLM analysis.' });
+            const llmTask = analyzeFindings(findings, request.files.map(file => ({ path: file.path, code: file.content })));
+            const runtimeStart = waitForRuntimeValidation();
+            runtimeStart.then(started => {
+                if (started) emit({ stage: 'project-validation', status: 'running', description: 'Validation was authorized from the static checkpoint; the extension-host worker runs it alongside AI review.' });
+            });
             try {
-                const llmResult = await analyzeFindings(findings, request.files.map(file => ({ path: file.path, code: file.content })));
+                const llmResult = await llmTask;
                 analyzedFindings = llmResult.findings;
                 llmUsed = llmResult.llm.used;
                 llmStatus = llmResult.llm.status;
@@ -127,12 +132,13 @@ app.use('/security', createSecurityRouter({
                 llmReason = llmResult.llm.reason;
                 if (llmStatus !== 'completed') emit({ stage: 'llm-analysis', status: llmStatus === 'partial' ? 'warning' : 'failed', description: llmReason });
             } catch (error) {
-                if (signal.aborted) throw signal.reason;
-                llmStatus = 'failed';
-                llmReason = 'Local LLM analysis failed; static/profile findings are preserved.';
-                checkpoint({ ...checkpointBase, llmEnabled: true, llmUsed: false, llmReason });
-                emit({ stage: 'llm-analysis', status: 'failed', description: llmReason });
+                    if (signal.aborted) throw signal.reason;
+                    llmStatus = 'failed';
+                    llmReason = 'Local LLM analysis failed; static/profile findings are preserved.';
+                    checkpoint({ ...checkpointBase, llmEnabled: true, llmUsed: false, llmReason });
+                    emit({ stage: 'llm-analysis', status: 'failed', description: llmReason });
             }
+
         } else if (llmEnabled) {
             llmReason = 'LLM analysis was enabled but skipped because no supported source files were supplied.';
         }
@@ -583,7 +589,7 @@ app.post(
         res
     ) => {
         try {
-            const sandboxId =   
+            const sandboxId =
                 req.body?.sandboxId;
 
             if (

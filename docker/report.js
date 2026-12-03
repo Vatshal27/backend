@@ -5,22 +5,28 @@ const { redact } = require('../security/redact');
 
 function createCoverage(attacks = []) {
   const coverage = { total: attacks.length, planned: attacks.length, executed: 0, skipped: 0, failed: 0,
-    unknown: 0, notApplicable: 0, synthetic: 0, projectExecuted: 0, scope: 'recorded-probes' };
+    unknown: 0, notTested: 0, notApplicable: 0, synthetic: 0, projectExecuted: 0, scope: 'recorded-probes' };
   const byAttackType = new Map();
   for (const attack of attacks) {
-    const state = executionState(attack);
-    if (state === 'failed') coverage.failed += 1;
+    const state = attack.attempted === true && attack.runtimeVerdict === 'not_applicable' ? 'executed' : executionState(attack);
+    const notTested = attack.attempted === false || attack.runtimeVerdict === 'not_tested';
+    const notApplicable = attack.runtimeVerdict === 'not_applicable' || attack.notApplicable === true;
+    if (notTested) coverage.notTested++;
+    else if (notApplicable) coverage.notApplicable++;
+    else if (state === 'failed') coverage.failed += 1;
     else if (state === 'skipped') coverage.skipped += 1;
     else if (state === 'unknown') coverage.unknown += 1;
     else coverage.executed += 1;
-    if (attack.runtimeVerdict === 'not_applicable' || attack.notApplicable === true) coverage.notApplicable++;
+    if (attack.attempted === true && notApplicable) coverage.executed += 1;
     if (attack.provenance?.synthetic || attack.synthetic) coverage.synthetic += 1;
     else if (state === 'executed' && attack.provenance?.mode === 'project-validation') coverage.projectExecuted += 1;
     const type = String(attack.attackType || 'unknown');
-    const row = byAttackType.get(type) || { attackType: type, planned: 0, executed: 0, skipped: 0, failed: 0, unknown: 0, notApplicable: 0 };
+    const row = byAttackType.get(type) || { attackType: type, planned: 0, executed: 0, skipped: 0, failed: 0, unknown: 0, notTested: 0, notApplicable: 0 };
     row.planned++;
-    row[state]++;
-    if (attack.runtimeVerdict === 'not_applicable' || attack.notApplicable === true) row.notApplicable++;
+    if (notTested) { row.notTested++; row.skipped++; }
+    else if (notApplicable) row.notApplicable++;
+    else row[state]++;
+    if (attack.attempted === true && notApplicable) row.executed++;
     byAttackType.set(type, row);
   }
   coverage.byAttackType = [...byAttackType.values()];
@@ -118,6 +124,17 @@ function createExposures(
   attacks = []
 ) {
   const exposures = [];
+  const remediationByType = {
+    'Email Address': 'Restrict the endpoint to the intended identity, minimize returned personal data, and redact unnecessary fields.',
+    'Phone Number': 'Restrict the endpoint to the intended identity, minimize returned personal data, and redact unnecessary fields.',
+    'Authentication Token': 'Do not expose tokens in responses or logs; rotate the exposed token and enforce short-lived scoped credentials.',
+    'JWT': 'Do not expose tokens in responses or logs; rotate the exposed token and enforce short-lived scoped credentials.',
+    'Application Secret': 'Remove secrets from responses, rotate the exposed secret, and load it from a server-side secret store.',
+    'Application Key': 'Remove keys from responses, rotate the exposed key, and load it from a server-side secret store.',
+    'AWS Access Key': 'Remove cloud credentials from responses, rotate the key, and scope the replacement to least privilege.',
+    'Database Credential': 'Remove database credentials from responses, rotate them, and restrict database access to the application tier.',
+    'Private Key': 'Remove private keys from responses, rotate/revoke the key pair, and store keys in a protected secret manager.',
+  };
 
   for (
     const attack of attacks
@@ -155,6 +172,7 @@ function createExposures(
         valueLength: item.valueLength || null,
         location: item.location || null,
         fieldPath: item.fieldPath || null,
+        remediation: remediationByType[item.dataType] || 'Restrict this response to authorized users and return only the minimum data required.',
         verdict:
           'observed_exposure',
       });
@@ -231,8 +249,9 @@ function createSummary(
     ).length;
 
   const notApplicable = safeValidations.filter(item => item?.result === 'not_applicable').length;
-  const executedCount = safeAttacks.filter(item => executionState(item) === 'executed').length;
-  const skippedCount = safeAttacks.filter(item => executionState(item) === 'skipped').length;
+  const notTested = safeAttacks.filter(item => item?.attempted === false || item?.runtimeVerdict === 'not_tested').length;
+  const executedCount = safeAttacks.filter(item => item.attempted === true || executionState(item) === 'executed').length;
+  const skippedCount = safeAttacks.filter(item => item.attempted !== true && executionState(item) === 'skipped').length;
 
   const startTime =
     startedAt
@@ -274,6 +293,7 @@ function createSummary(
       executedCount,
     runtimeFailed,
     notApplicable,
+    notTested,
     executed: executedCount,
     skipped: skippedCount,
     unknown: safeAttacks.filter(item => executionState(item) === 'unknown').length,

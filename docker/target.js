@@ -38,12 +38,17 @@ function generateTargetApplication(
 
 const http = require('http');
 const { URL } = require('url');
+const activity = [];
+const activityKey = process.env.SENTINELAI_FIXTURE_KEY || '';
 
 const TARGET_HOST =
   ${JSON.stringify(TARGET_HOST)};
 
 const TARGET_PORT =
   ${JSON.stringify(TARGET_PORT)};
+
+const fixtureKey =
+  ${JSON.stringify(process.env.SENTINELAI_FIXTURE_KEY || '')};
 
 const users = [
   {
@@ -252,6 +257,26 @@ const server =
           TARGET_HOST
         );
 
+      if (req.method === 'POST' && url.pathname === '/__sentinelai/record' && fixtureKey && req.headers['x-sentinelai-fixture-key'] === fixtureKey) {
+        let body = '';
+        req.on('data', chunk => { body += chunk; if (body.length > 16384) req.destroy(); });
+        req.on('end', () => {
+          try {
+            const entry = JSON.parse(body);
+            if (typeof entry.attackType === 'string' && typeof entry.method === 'string' && typeof entry.path === 'string') {
+              activity.push({ attackType: entry.attackType, method: entry.method, path: entry.path, statusCode: Number(entry.statusCode) || 0 });
+              if (activity.length > 500) activity.shift();
+            }
+            return json(res, 200, { recorded: true });
+          } catch { return json(res, 400, { error: 'invalid record' }); }
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/__sentinelai/coverage' && fixtureKey && req.headers['x-sentinelai-fixture-key'] === fixtureKey) {
+        return json(res, 200, { records: activity.slice() });
+      }
+
       const path =
         url.pathname;
 
@@ -276,6 +301,10 @@ const server =
               35,
           }
         );
+      }
+
+      if (path === '/__sentinelai/fixture') {
+        return json(res, 200, { fixtureId: 'sentinelai-raerr-disposable-v1' });
       }
 
       /*
@@ -1307,7 +1336,8 @@ async function createTarget(
   _networkId,
   networkName,
   containerName,
-  targetCode
+  targetCode,
+  targetEnvironment = {}
 ) {
   if (
     !networkName
@@ -1353,6 +1383,7 @@ async function createTarget(
 
       Env: [
         `TARGET_CODE=${encodedTarget}`,
+        ...Object.entries(targetEnvironment).map(([key, value]) => `${key}=${value}`),
       ],
 
       Cmd: [

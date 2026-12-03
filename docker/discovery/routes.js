@@ -41,6 +41,10 @@ function sameOrigin(
   }
 }
 
+function routeKey(route) {
+  return [String(route?.method || 'GET').toUpperCase(), route?.url || '', (route?.parameters || []).slice().sort().join(','), JSON.stringify(route?.contentTypes || [])].join('|');
+}
+
 function queryParameters(url) {
   try {
     return Array.from(
@@ -102,6 +106,8 @@ function addRoute(
       route.source ||
       'unknown',
     parameters,
+    ...(Array.isArray(route.contentTypes) ? { contentTypes: route.contentTypes } : {}),
+    ...(Array.isArray(route.schemaParameterHints) ? { schemaParameterHints: route.schemaParameterHints } : {}),
   });
 }
 
@@ -336,17 +342,7 @@ function deduplicateRoutes(
   for (
     const route of routes
   ) {
-    const key = [
-      route.method,
-      route.url,
-      (
-        route.parameters ||
-        []
-      )
-        .slice()
-        .sort()
-        .join(','),
-    ].join('|');
+    const key = routeKey(route);
 
     if (
       seen.has(key)
@@ -368,6 +364,8 @@ function discoverRoutes(
 ) {
   const {
     maxRoutes = 100,
+    openApiDocument = null,
+    includeRoot = true,
   } = options;
 
   const html =
@@ -401,31 +399,82 @@ function discoverRoutes(
     routes
   );
 
-  addRoute(
-    routes,
-    {
-      method:
-        'GET',
-      url:
-        targetUrl,
-      source:
-        'root',
-      parameters:
-        [],
-    }
-  );
+  if (includeRoot) {
+    addRoute(routes, { method: 'GET', url: targetUrl, source: 'root', parameters: [] });
+  }
 
-  return deduplicateRoutes(
-    routes
-  ).slice(
-    0,
-    maxRoutes
-  );
+  const openApiRoutes = routesFromOpenApi(openApiDocument, targetUrl, maxRoutes);
+  for (const route of openApiRoutes) {
+    addRoute(routes, route);
+  }
+
+  const uniqueRoutes = deduplicateRoutes(routes);
+  const openApiByKey = new Map(openApiRoutes.map(route => [[route.method, route.url, (route.parameters || []).slice().sort().join(',')].join('|'), route]));
+  for (const route of uniqueRoutes) {
+    const key = [route.method, route.url, (route.parameters || []).slice().sort().join(',')].join('|');
+    const openApiRoute = openApiByKey.get(key);
+    if (openApiRoute && !route.contentTypes) route.contentTypes = openApiRoute.contentTypes;
+  }
+  return uniqueRoutes.slice(0, maxRoutes);
+}
+
+function routesFromOpenApi(document, targetUrl, maxRoutes = 100) {
+  if (!document || typeof document !== 'object' || !document.paths || typeof document.paths !== 'object') return [];
+  let target;
+  try { target = new URL(targetUrl); } catch { return []; }
+  const routes = [];
+  for (const [path, pathItem] of Object.entries(document.paths)) {
+    if (typeof path !== 'string' || !path.startsWith('/') || !pathItem || typeof pathItem !== 'object') continue;
+    const concretePath = path.replace(/\{([^}]+)\}/g, (_match, name) => `sentinelai-${name}`);
+    let url;
+    try { url = new URL(concretePath, target); } catch { continue; }
+    if (url.origin !== target.origin) continue;
+    const pathParameters = Array.from(path.matchAll(/\{([^}]+)\}/g), match => match[1]);
+    const operations = Object.entries(pathItem);
+    for (const [method, operation] of operations) {
+      const normalizedMethod = method.toUpperCase();
+      if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'].includes(normalizedMethod)) continue;
+      const operationParameters = Array.isArray(operation?.parameters) ? operation.parameters : [];
+      const pathLevelParameters = Array.isArray(pathItem.parameters) ? pathItem.parameters : [];
+      const requestContentTypes = Object.keys(operation?.requestBody?.content || {});
+      const contentTypes = Array.from(new Set([
+        ...requestContentTypes,
+        ...operationParameters.filter(item => item?.in === 'body').map(item => item?.type === 'file' ? 'multipart/form-data' : 'application/x-www-form-urlencoded'),
+      ]));
+      const schemaParameters = [];
+      const schemaParameterHints = [];
+      const collectSchemaParameters = (schema, prefix = '') => {
+        if (!schema || typeof schema !== 'object') return;
+        const properties = schema.properties && typeof schema.properties === 'object' ? schema.properties : {};
+        for (const [name, child] of Object.entries(properties)) {
+          const parameter = prefix ? `${prefix}.${name}` : name;
+          schemaParameters.push(parameter);
+          if (child?.type === 'object' || child?.properties || child?.$ref) schemaParameterHints.push(parameter);
+          collectSchemaParameters(child, parameter);
+        }
+        for (const field of Array.isArray(schema.required) ? schema.required : []) {
+          if (typeof field === 'string' && !schemaParameters.includes(prefix ? `${prefix}.${field}` : field)) schemaParameters.push(prefix ? `${prefix}.${field}` : field);
+        }
+      };
+      for (const media of Object.values(operation?.requestBody?.content || {})) collectSchemaParameters(media?.schema);
+      const parameters = Array.from(new Set([
+        ...pathParameters,
+        ...pathLevelParameters.map(item => item?.name).filter(Boolean),
+        ...operationParameters.map(item => item?.name).filter(Boolean),
+        ...schemaParameters,
+      ].map(String)));
+      routes.push({ method: normalizedMethod, url: url.toString(), source: 'openapi', parameters, contentTypes, schemaParameterHints });
+      if (routes.length >= maxRoutes) return routes;
+    }
+  }
+  return routes;
 }
 
 module.exports = {
   createAbsoluteUrl,
   sameOrigin,
+  routeKey,
   discoverRoutes,
+  routesFromOpenApi,
   deduplicateRoutes,
 };

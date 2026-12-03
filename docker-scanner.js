@@ -163,10 +163,7 @@ function filterSourceFiles(
                         /\\/g,
                         '/'
                     )
-                    .replace(
-                        /^\/+/,
-                        ''
-                    );
+                    ;
 
             if (!filePath) {
                 return false;
@@ -174,6 +171,14 @@ function filterSourceFiles(
 
             const lowerPath =
                 filePath.toLowerCase();
+
+            if (
+                path.posix.isAbsolute(lowerPath) ||
+                /^[a-z]:\//i.test(lowerPath) ||
+                lowerPath.split('/').some(part => part === '..')
+            ) {
+                return false;
+            }
 
             const pathParts =
                 lowerPath.split('/');

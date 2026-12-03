@@ -38,7 +38,11 @@ const FILE_BATCH_SIZE =
 const MAX_FINDING_BATCH_CHARS = 6000;
 
 const CONCURRENCY =
-    1;
+    Math.max(1, Math.min(2, Number(process.env.SENTINEL_LLM_CONCURRENCY) || 2));
+
+if (require.main === module && process.env.SENTINEL_LLM_LOG_RESOURCES === '1') {
+    console.log(`[LLM] Batch concurrency capped at ${CONCURRENCY}; file batch size ${FILE_BATCH_SIZE}.`);
+}
 
 const LLM_ENABLED =
     String(
@@ -96,24 +100,11 @@ function findingBelongsToFiles(
         return false;
     }
 
-    const findingNames =
-        getFileNames(
-            finding.file
-        );
-
     return files.some(
         file => {
-            const fileNames =
-                getFileNames(
-                    file.path
-                );
-
-            return findingNames.some(
-                findingName =>
-                    fileNames.includes(
-                        findingName
-                    )
-            );
+            const candidatePath = normalizePath(file.path);
+            const findingPath = normalizePath(finding.file);
+            return candidatePath === findingPath || candidatePath.endsWith(`/${findingPath}`) || findingPath.endsWith(`/${candidatePath}`);
         }
     );
 }
@@ -139,25 +130,36 @@ function createFileBatches(
     return batches;
 }
 
+function allocateFindingsToBatches(files, findings) {
+    const batches = files.map(file => ({ files: [file], findings: [] }));
+    const unmatched = [];
+    for (const finding of findings) {
+        const source = normalizePath(finding?.file);
+        const index = files.findIndex(file => {
+            const candidate = normalizePath(file.path);
+            return source && (candidate === source || candidate.endsWith(`/${source}`) || source.endsWith(`/${candidate}`));
+        });
+        if (index < 0) unmatched.push(finding);
+        else batches[index].findings.push(finding);
+    }
+    for (const finding of unmatched) {
+        const index = batches.reduce((best, batch, current) => batch.findings.length < batches[best].findings.length ? current : best, 0);
+        if (batches[index]) batches[index].findings.push(finding);
+    }
+    return batches.filter(batch => batch.files.length || batch.findings.length);
+}
+
 function createAnalysisBatches(
     files,
     findings
 ) {
-    const fileBatches =
-        createFileBatches(
-            files
-        );
+    const fileBatches = createFileBatches(files);
+    const allocated = allocateFindingsToBatches(files, findings);
+    const assignment = new Map(allocated.flatMap(batch => batch.files.map(file => [file, batch.findings])));
 
     return fileBatches.map(
         batchFiles => {
-            const batchFindings =
-                findings.filter(
-                    finding =>
-                        findingBelongsToFiles(
-                            finding,
-                            batchFiles
-                        )
-                );
+            const batchFindings = batchFiles.flatMap(file => assignment.get(file) || []);
 
             let findingBudget = MAX_FINDING_BATCH_CHARS;
             const boundedFindings = [];
@@ -286,11 +288,6 @@ async function analyzeFindings(
         console.log(
             `[LLM] Static analysis returned ${findings.length} findings`
         );
-
-        findings =
-            filterSecurityFindings(
-                findings
-            );
 
         findings =
             deduplicateFindings(
@@ -426,4 +423,7 @@ async function analyzeFindings(
 
 module.exports = {
     analyzeFindings,
+    createAnalysisBatches,
+    allocateFindingsToBatches,
+    getAnalysisSettings: () => ({ fileBatchSize: FILE_BATCH_SIZE, concurrency: CONCURRENCY, maxFindingBatchChars: MAX_FINDING_BATCH_CHARS }),
 };

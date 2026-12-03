@@ -76,9 +76,13 @@ function formatVerdict(
     confirmed:
       'Confirmed',
     inconclusive:
-      'Inconclusive',
+      'Needs Review',
+    not_tested:
+      'No Matching Surface Found',
+    not_applicable:
+      'No Matching Surface Found',
     not_reproduced:
-      'Not Reproduced',
+      'No Issue Observed in Tested Surface',
     observed_exposure:
       'Observed Exposure',
     failed:

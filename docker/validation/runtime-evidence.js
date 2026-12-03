@@ -507,6 +507,7 @@ function evaluateXss(
   response,
   context
 ) {
+  if (Number(response?.statusCode) >= 500) return inconclusive('The target returned a server/proxy error; this XSS payload could not be evaluated.');
   const body =
     text(response?.body);
 
@@ -683,8 +684,11 @@ function evaluateSsrf(
     return marker;
   }
 
-  return notApplicable(
-    'SSRF Project Validation requires a SentinelAI-controlled callback canary.'
+  return projectAttemptResult(
+    attack,
+    response,
+    context,
+    'SSRF confirmation requires a controlled callback canary and a discovered URL-fetching input.'
   );
 }
 
@@ -800,6 +804,7 @@ function evaluateSecurityHeaders(
   response,
   context
 ) {
+  if (context?.projectValidation && !response) return notApplicable('No HTTP response was available to inspect for security headers.');
   const marker =
     simulationMarker(
       attack,
@@ -863,9 +868,7 @@ function evaluateCookieSecurity(
     );
 
   if (!setCookie) {
-    return notApplicable(
-      'The tested response did not set a cookie.'
-    );
+    return notReproduced('The project endpoint responded but did not set a cookie; cookie flags were not applicable for this response.');
   }
 
   const cookies =
@@ -1124,9 +1127,13 @@ function simulationOrNotApplicable(
     return marker;
   }
 
-  return notApplicable(
-    projectMessage
-  );
+  return projectAttemptResult(attack, response, context, projectMessage);
+}
+
+function projectAttemptResult(attack, response, context, message) {
+  if (context?.simulation) return notReproduced(`Safe Simulation exercised ${attack.attackType}; this is synthetic plumbing evidence, not a project result.`);
+  if (!response) return notApplicable(message);
+  return notReproduced(`${attack.attackType} request reached the project endpoint, but the response did not provide class-specific proof. ${message}`);
 }
 
 function evaluateIdor(
@@ -1134,7 +1141,7 @@ function evaluateIdor(
   response,
   context
 ) {
-  return simulationOrNotApplicable(
+  return projectAttemptResult(
     attack,
     response,
     context,
@@ -1147,7 +1154,7 @@ function evaluateJwt(
   response,
   context
 ) {
-  return simulationOrNotApplicable(
+  return projectAttemptResult(
     attack,
     response,
     context,
@@ -1160,7 +1167,7 @@ function evaluateCsrf(
   response,
   context
 ) {
-  return simulationOrNotApplicable(
+  return projectAttemptResult(
     attack,
     response,
     context,
@@ -1173,7 +1180,7 @@ function evaluateXxe(
   response,
   context
 ) {
-  return simulationOrNotApplicable(
+  return projectAttemptResult(
     attack,
     response,
     context,
@@ -1186,12 +1193,10 @@ function evaluateRequestSmuggling(
   response,
   context
 ) {
-  return simulationOrNotApplicable(
-    attack,
-    response,
-    context,
-    'HTTP request smuggling requires controlled front-end/back-end proxy infrastructure and is not executed by generic Project Validation.'
-  );
+  const status = Number(response?.statusCode);
+  if (context?.simulation && response) return notReproduced('Safe Simulation sent the harmless framing baseline; synthetic result only.');
+  if (status === 400 || status === 501) return notReproduced('The target rejected the harmless request-framing baseline; no desynchronization was reproduced.');
+  return inconclusive('Request-framing probe returned a response, but a real proxy/backend pair is required to prove or rule out desynchronization.');
 }
 
 function evaluateHostHeaderInjection(
@@ -1199,7 +1204,7 @@ function evaluateHostHeaderInjection(
   response,
   context
 ) {
-  return simulationOrNotApplicable(
+  return projectAttemptResult(
     attack,
     response,
     context,
@@ -1212,7 +1217,7 @@ function evaluatePrototypePollution(
   response,
   context
 ) {
-  return simulationOrNotApplicable(
+  return projectAttemptResult(
     attack,
     response,
     context,
@@ -1225,7 +1230,7 @@ function evaluateMassAssignment(
   response,
   context
 ) {
-  return simulationOrNotApplicable(
+  return projectAttemptResult(
     attack,
     response,
     context,
@@ -1238,7 +1243,7 @@ function evaluateRaceCondition(
   response,
   context
 ) {
-  return simulationOrNotApplicable(
+  return projectAttemptResult(
     attack,
     response,
     context,
@@ -1251,7 +1256,7 @@ function evaluateWebsocketSecurity(
   response,
   context
 ) {
-  return simulationOrNotApplicable(
+  return projectAttemptResult(
     attack,
     response,
     context,
@@ -1264,7 +1269,8 @@ function evaluateGraphqlSecurity(
   response,
   context
 ) {
-  return simulationOrNotApplicable(
+  if (response && [404, 405].includes(Number(response.statusCode))) return notReproduced('The target rejected the GraphQL probe on the selected endpoint; no GraphQL vulnerability was reproduced. A separate GraphQL endpoint was not discovered.');
+  return projectAttemptResult(
     attack,
     response,
     context,
@@ -1277,7 +1283,7 @@ function evaluateFileUpload(
   response,
   context
 ) {
-  return simulationOrNotApplicable(
+  return projectAttemptResult(
     attack,
     response,
     context,
@@ -1290,7 +1296,7 @@ function evaluateInsecureDeserialization(
   response,
   context
 ) {
-  return simulationOrNotApplicable(
+  return projectAttemptResult(
     attack,
     response,
     context,
@@ -1303,12 +1309,11 @@ function evaluateCachePoisoning(
   response,
   context
 ) {
-  return simulationOrNotApplicable(
-    attack,
-    response,
-    context,
-    'Cache-poisoning validation requires a controlled cache and must not modify shared cache state during generic scans.'
-  );
+  if (context?.simulation && response) return notReproduced('Safe Simulation sent a cache-key canary; synthetic result only.');
+  if (context?.projectValidation && !response) return notApplicable('No HTTP response was available to inspect cache behavior.');
+  return response
+    ? notReproduced('Cache-key canary reached the endpoint, but the response does not prove a shared cache stored or replayed poisoned content.')
+    : notApplicable('Cache-poisoning validation requires a controlled cache; this request did not establish cache behavior.');
 }
 
 function evaluateBusinessLogic(
@@ -1316,7 +1321,7 @@ function evaluateBusinessLogic(
   response,
   context
 ) {
-  return simulationOrNotApplicable(
+  return projectAttemptResult(
     attack,
     response,
     context,
@@ -1441,6 +1446,11 @@ function evaluateRuntimeEvidence(
   response,
   context = {}
 ) {
+  if (Number(response?.statusCode) >= 500) return inconclusive('The target or validation proxy returned an HTTP 5xx response; this check could not assess the application security behavior.');
+  if (context.routeUnavailable && !response) {
+    return notApplicable('No compatible project route or input was discovered. Expose an application endpoint or API schema with the relevant parameter, then rerun this check.');
+  }
+
   const evaluator =
     EVALUATORS[
       attack?.attackType

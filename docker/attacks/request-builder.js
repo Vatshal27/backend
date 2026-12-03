@@ -74,6 +74,28 @@ function buildProjectRequest(
       attack.attackType,
       route.parameters
     );
+  const acceptsJson = Array.isArray(route.contentTypes) && route.contentTypes.some(type => /application\/json/i.test(type));
+
+  if (parameter && acceptsJson && attack.payload !== null && attack.payload !== undefined) {
+    let value = attack.payload;
+    if (typeof value === 'string') {
+      try { value = JSON.parse(value); } catch { /* keep scalar attack string */ }
+    }
+    const segments = String(parameter).split('.').filter(Boolean);
+    if (segments.length > 1) {
+      let nested = value;
+      for (let index = segments.length - 1; index >= 0; index -= 1) nested = { [segments[index]]: nested };
+      value = nested;
+    }
+    const parameterIsNested = segments.length > 1;
+    return {
+      method,
+      path: parsed.pathname + parsed.search,
+      parameter,
+      body: JSON.stringify(parameterIsNested ? value : { [parameter]: value }),
+      headers: { 'Content-Type': 'application/json' },
+    };
+  }
 
   if (method === 'GET') {
     if (

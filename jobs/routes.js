@@ -73,6 +73,12 @@ function createSecurityRouter({ manager, capabilities, execute }) {
       res.status(error.statusCode || 400).json({ error: error.message });
     }
   });
+
+  router.post('/jobs/:id/project-validation/start', (req, res) => {
+    const started = manager.startRuntimeValidation(req.params.id);
+    if (!started) return res.status(409).json({ error: 'Project Validation is not awaiting authorization for this running scan.' });
+    return res.status(202).json({ started: true });
+  });
   router.get('/jobs/:id', (req, res) => {
     const job = manager.get(req.params.id);
     if (!job) return res.status(404).json({ error: 'Job not found or expired.' });

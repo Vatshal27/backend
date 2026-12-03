@@ -47,10 +47,10 @@ function validateProjectTargetUrl(
     '::1',
     '[::1]',
   ];
+  const hostname = parsed.hostname.toLowerCase();
+  const isLoopbackIpv4 = /^127(?:\.\d{1,3}){3}$/.test(hostname) && hostname.split('.').slice(1).every(part => Number(part) <= 255);
   if (
-    !allowedHosts.includes(
-      parsed.hostname.toLowerCase()
-    )
+    !allowedHosts.includes(hostname) && !isLoopbackIpv4
   ) {
     throw new Error(
       'Project validation only supports local applications.'
@@ -66,14 +66,9 @@ function getDockerTargetUrl(
       targetUrl
     );
   if (
-    [
-      'localhost',
-      '127.0.0.1',
-      '::1',
-      '[::1]',
-    ].includes(
-      parsed.hostname.toLowerCase()
-    )
+    parsed.hostname.toLowerCase() === 'localhost' ||
+    parsed.hostname.toLowerCase() === '::1' ||
+    parsed.hostname.toLowerCase() === '[::1]'
   ) {
     parsed.hostname =
       'host.docker.internal';
@@ -152,6 +147,7 @@ async function startProjectProxy(
               headers,
               timeout:
                 REQUEST_TIMEOUT,
+              family: upstream.hostname === '127.0.0.1' ? 4 : undefined,
             },
             upstreamResponse => {
               const responseHeaders =
@@ -289,9 +285,7 @@ async function startProjectProxy(
   const localUrl =
     `http://127.0.0.1:${address.port}`;
   const dockerUrl =
-    getDockerTargetUrl(
-      localUrl
-    );
+    `http://host.docker.internal:${address.port}/`;
   console.log(
     '[sandbox] Project proxy:',
     `${dockerUrl} -> ${upstream.toString()}`
