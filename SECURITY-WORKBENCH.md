@@ -1,5 +1,7 @@
 # SentinelAI Security Workbench
 
+This is a technical workflow/API guide, not a current-status report. Its dated verification notes are historical; use `CURRENT-STATUS.md` for present status and remaining work, and `PROGRESS.md` for concise development progress.
+
 The Security Workbench is additive: existing `/analyze-project`, `/sandbox/run`, and VS Code commands keep their current behavior. New local-only `/security/*` endpoints provide profile/capability discovery and bounded asynchronous jobs for the extension.
 
 ## Start and verify

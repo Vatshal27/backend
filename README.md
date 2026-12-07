@@ -21,6 +21,8 @@ A local backend for static security scanning, dependency/secrets/configuration c
 
 The backend is a loopback-only service used by the VS Code extension. The stable features today are file-based static scanning, offline heuristic checks, optional exact-version npm advisory lookup, bounded job management, redacted evidence, and a narrow local runtime-validation flow. Results are limited to the checks and routes actually exercised; the product is an early-stage prototype, not security certification.
 
+See [CURRENT-STATUS.md](CURRENT-STATUS.md) and [PROGRESS.md](PROGRESS.md) for current status, remaining work, and backend progress. `SECURITY-WORKBENCH.md` is the detailed API/workflow guide.
+
 ## ✨ Features
 
 - **🔍 Static analysis**
@@ -114,7 +116,7 @@ The backend API is intended for the local VS Code extension; do not expose it to
 - `POST /security/jobs`, `GET /security/jobs/:id`, `DELETE /security/jobs/:id`, `GET /security/jobs/:id/events` — local asynchronous scan jobs, polling, cancellation and SSE.
 - `GET /api/mail/status`, `POST /api/mail/test` — optional mail service; delivery is disabled unless configured.
 
-For details and limitations see [SECURITY-WORKBENCH.md](SECURITY-WORKBENCH.md).
+For current project status, see [CURRENT-STATUS.md](CURRENT-STATUS.md) and [PROGRESS.md](PROGRESS.md). For API/workflow technical details and limitations see [SECURITY-WORKBENCH.md](SECURITY-WORKBENCH.md).
 Project Validation's implemented checks and explicit coverage gaps are listed in [PROJECT-VALIDATION-COVERAGE.md](PROJECT-VALIDATION-COVERAGE.md).
 
 ### Configuration
