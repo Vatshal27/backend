@@ -1,10 +1,9 @@
 'use strict';
 const Docker = require('dockerode');
+const { resolveImage } = require('./images');
 const http = require('http');
 const https = require('https');
 const {
-  TARGET_IMAGE,
-  ATTACK_IMAGE,
   REQUEST_TIMEOUT,
 } = require('./config');
 const docker = new Docker();
@@ -416,15 +415,16 @@ async function ensureImages(
   const {
     includeTarget = true,
   } = options;
-  if (
-    includeTarget
-  ) {
-    await pullImage(
-      TARGET_IMAGE
+  if (includeTarget) {
+    await resolveImage(
+      'runtime',
+      process.env.SENTINEL_TARGET_IMAGE
     );
   }
-  await pullImage(
-    ATTACK_IMAGE
+
+  await resolveImage(
+    'runtime',
+    process.env.SENTINEL_ATTACK_IMAGE
   );
 }
 async function createNetwork(

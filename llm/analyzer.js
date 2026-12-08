@@ -37,8 +37,10 @@ const FILE_BATCH_SIZE =
 
 const MAX_FINDING_BATCH_CHARS = 6000;
 
-const CONCURRENCY =
-    Math.max(1, Math.min(2, Number(process.env.SENTINEL_LLM_CONCURRENCY) || 2));
+const CONCURRENCY = Math.max(
+    1,
+    Math.min(2, Number(process.env.SENTINEL_LLM_CONCURRENCY) || 2)
+);
 
 if (require.main === module && process.env.SENTINEL_LLM_LOG_RESOURCES === '1') {
     console.log(`[LLM] Batch concurrency capped at ${CONCURRENCY}; file batch size ${FILE_BATCH_SIZE}.`);
@@ -228,10 +230,41 @@ async function analyzeBatch(
         });
 
     try {
-        const raw = await askOllama(prompt.prompt, prompt.system);
-        const parsed = parseFindingsResult(raw);
-        if (!parsed.valid) throw new Error(parsed.reason);
-        return { ok: true, findings: filterSupportedAiFindings(parsed.findings), error: null };
+        const maxAttempts = 1;
+        let lastError;
+
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+            try {
+                console.log(
+                    `[LLM] Batch ${batchIndex + 1}/${totalBatches},`
+                );
+
+                const raw = await askOllama(prompt.prompt, prompt.system);
+                const parsed = parseFindingsResult(raw);
+
+                if (!parsed.valid) {
+                    throw new Error(parsed.reason);
+                }
+
+                return {
+                    ok: true,
+                    findings: filterSupportedAiFindings(parsed.findings),
+                    error: null
+                };
+            } catch (error) {
+                lastError = error;
+
+                console.warn(
+                    `[LLM] Batch ${batchIndex + 1} attempt ${attempt} failed: ${error.message}`
+                );
+
+                if (attempt < maxAttempts) {
+                    await new Promise(resolve => setTimeout(resolve, 2000));
+                }
+            }
+        }
+
+        throw lastError;
     } catch (
         err
     ) {
@@ -240,7 +273,7 @@ async function analyzeBatch(
                 batchIndex + 1
             } failed: ${
                 err.message
-            }. AI findings for this batch will be omitted.`
+            }. `
         );
 
         return { ok: false, findings: [], error: err.message };

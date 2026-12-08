@@ -59,7 +59,7 @@ function createJobManager({ maxConcurrent = 1, maxJobs = 30, maxEvents = 200,
         try {
           const result = await job.task({ signal: job.controller.signal, emit: event => emit(job, event),
             waitForRuntimeValidation: () => new Promise(resolve => {
-              const timer = setTimeout(() => { runtimeStartWaiters.delete(job.id); resolve(false); }, 30000);
+              const timer = setTimeout(() => { runtimeStartWaiters.delete(job.id); resolve(false); }, 900000);
               timer.unref?.();
               runtimeStartWaiters.set(job.id, () => { clearTimeout(timer); runtimeStartWaiters.delete(job.id); resolve(true); });
               if (job.controller.signal.aborted) { clearTimeout(timer); runtimeStartWaiters.delete(job.id); resolve(false); }

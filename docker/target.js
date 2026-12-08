@@ -1,11 +1,11 @@
 'use strict';
+const { resolveImage } = require('./images');
 
 const {
   docker,
 } = require('./client');
 
 const {
-  TARGET_IMAGE,
   TARGET_PORT,
   TARGET_BIND_HOST,
   TARGET_HEALTH_URL,
@@ -1379,7 +1379,7 @@ async function createTarget(
         containerName,
 
       Image:
-        TARGET_IMAGE,
+        await resolveImage('runtime', process.env.SENTINEL_TARGET_IMAGE),
 
       Env: [
         `TARGET_CODE=${encodedTarget}`,

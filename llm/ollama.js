@@ -45,7 +45,7 @@ async function askOllama(prompt, system) {
                 options: OLLAMA_OPTIONS,
             },
             {
-                timeout: Number(process.env.OLLAMA_TIMEOUT_MS || 120000),
+                timeout: Number(process.env.OLLAMA_TIMEOUT_MS || 150000),
             }
         );
 

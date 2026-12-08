@@ -1,4 +1,6 @@
+/* eslint-disable no-undef */
 'use strict';
+const { resolveImage } = require('./images');
 
 const crypto = require('crypto');
 const http = require('http');
@@ -10,7 +12,6 @@ const {
 } = require('./client');
 
 const {
-  ATTACK_IMAGE,
   SANDBOX_LIMITS,
   SANDBOX_TIMEOUT,
   REQUEST_TIMEOUT,
@@ -2414,7 +2415,7 @@ async function createAttacker({
 
   return docker.createContainer({
     Image:
-      ATTACK_IMAGE,
+      await resolveImage('runtime', process.env.SENTINEL_ATTACK_IMAGE),
 
     name:
       containerName,

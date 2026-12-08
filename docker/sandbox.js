@@ -715,7 +715,8 @@ if (
     report;
 
   report.reportFiles =
-    null;
+    await require('./reporting/simulation-writer')
+      .writeSafeSimulationReport(report);
 
   report.compilation = {
     status:

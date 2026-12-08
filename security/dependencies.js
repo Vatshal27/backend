@@ -1,3 +1,4 @@
+/* eslint-disable no-regex-spaces */
 'use strict';
 const { makeFinding } = require('./checks');
 

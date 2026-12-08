@@ -8,9 +8,7 @@ const path = require('path');
 
 const docker = new Docker();
 
-const SCANNER_IMAGE =
-    process.env.SENTINEL_SCANNER_IMAGE ||
-    'sentinelai-scanner@sha256:12409d64fc81b229982bdad27749a4f35013f975dcb88d96e561b421d7ccd212';
+const { resolveImage } = require('./docker/images');
 
 const CONTAINER_TIMEOUT =
     Number(
@@ -663,16 +661,10 @@ async function runScannersInContainer(
     files,
     { signal, onEvent } = {}
 ) {
-    const exists =
-        await imageExists(
-            SCANNER_IMAGE
-        );
-
-    if (!exists) {
-        throw new Error(
-            `Docker image ${SCANNER_IMAGE} is missing. Build it first.`
-        );
-    }
+    const scannerImage = await resolveImage(
+        'scanner',
+        process.env.SENTINEL_SCANNER_IMAGE
+    );
 
     const scanDirectory =
         fs.mkdtempSync(
@@ -702,7 +694,7 @@ async function runScannersInContainer(
         container =
             await docker.createContainer({
                 Image:
-                    SCANNER_IMAGE,
+                    scannerImage,
 
                 Entrypoint:
                     [],
